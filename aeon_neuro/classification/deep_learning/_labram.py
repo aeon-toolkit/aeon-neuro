@@ -192,6 +192,18 @@ class LabramClassifier(_BaseFoundationClassifier):
         channel_names = getattr(self, "channel_names_", self.ch_names)
         if channel_names is not None:
             self.ch_names_ = list(channel_names)
+            # one embedding per electrode, so a repeated name would merge channels
+            upper = [n.upper() for n in self.ch_names_]
+            dupes = sorted({n for n in upper if upper.count(n) > 1})
+            if dupes:
+                raise ValueError(f"Duplicate channel names in ch_names: {dupes}.")
+            known = {n.upper() for n in LABRAM_CHANNEL_ORDER}
+            unknown = [n for n in self.ch_names_ if n.upper() not in known]
+            if unknown:
+                raise ValueError(
+                    f"Unknown channel names {unknown}; LaBraM supports: "
+                    f"{LABRAM_CHANNEL_ORDER}."
+                )
         elif self.pretrained:
             raise ValueError(
                 "ch_names is required when pretrained=True unless provided in "
@@ -252,8 +264,30 @@ def _labram_class():
     class _Labram(Labram):
         ch_names = None
 
-        def forward(self, x, *args, ch_names=None, **kwargs):
+        def __call__(self, *args, **kwargs):
+            # braindecode >= 2.1 validates the channel count in __call__,
+            # before forward runs, and accepts a subset montage only when
+            # ch_names is among the call arguments, so supply the stored
+            # names here as well as in forward below.
+            if (
+                self.ch_names is not None
+                and "ch_names" not in kwargs
+                and len(args) <= 4
+            ):
+                kwargs["ch_names"] = self.ch_names
+            return super().__call__(*args, **kwargs)
+
+        def forward(self, x, *args, return_features=False, ch_names=None, **kwargs):
+            # return_features must stay visible in the signature:
+            # braindecode >= 2.1 decides from it whether forward returns
+            # features natively instead of substituting pooled features.
             ch_names = self.ch_names if ch_names is None else ch_names
-            return super().forward(x, *args, ch_names=ch_names, **kwargs)
+            return super().forward(
+                x,
+                *args,
+                return_features=return_features,
+                ch_names=ch_names,
+                **kwargs,
+            )
 
     return _Labram
