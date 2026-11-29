@@ -14,7 +14,7 @@ def load_bids_dataset(
     Parameters
     ----------
     root : str or path-like
-        Path to a BIDS dataset directory containing EDF or BDF recordings.
+        Path to a BIDS dataset with continuous EDF, BDF, BrainVision or EEGLAB.
     subjects, sessions, tasks, acqs, runs : str, list of str or None, default=None
         BIDS entity values without prefixes. None selects all values for that
         entity. Every requested value must match within the combined selection.

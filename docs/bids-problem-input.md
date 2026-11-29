@@ -1,19 +1,20 @@
 # Inspect local BIDS EEG sources
 
-`inspect_bids_eeg` retains source facts from local EDF/BDF recordings and their
-BIDS sidecars for inspection or later loading. Source inspection and
-scientific choices stay separate: the adapter has no problem, target mapping,
-epoch, quality policy or evaluation configuration to infer.
+`inspect_bids_eeg` reads recording headers and BIDS sidecars. Use it to check
+an existing dataset and find event values or participant fields that could be
+used as labels. Choose the label mapping, case windows and evaluation in a
+classification recipe.
 
 Entity discovery uses [MNE-BIDS](https://mne.tools/mne-bids/stable/generated/mne_bids.find_matching_paths.html).
 Sidecars use its [BIDSPath matching](https://mne.tools/mne-bids/stable/generated/mne_bids.BIDSPath.html)
 and aeon-neuro's existing EEG JSON inheritance resolver. Supported native
-headers are opened through the existing ingestion reader, without calling
-`get_data` or hashing full signal files. All source handles are closed.
+headers are opened through the existing MNE reader. Inspection never calls
+`get_data` or hashes full signal files. With some embedded EEGLAB layouts or
+MNE versions, reading the header may also load samples. Inspection closes all
+recording handles.
 
 For explicit whole-recording loading and paired signal/metadata selection, see
-[loaded BIDS recordings](bids-dataset-info.md). Metadata-only inspection remains
-available without allocating the signal arrays.
+[loaded BIDS recordings](bids-dataset-info.md).
 
 ## Inspect and read the diagnostics
 
@@ -25,9 +26,11 @@ for issue in report["issues"]:
     print(issue["severity"], issue["recording_id"], issue["message"])
 ```
 
-The first supported encodings are EDF and BDF. Discovered BrainVision and
-EEGLAB recordings produce a blocking diagnostic because their companion-file
-snapshots are outside this increment. Other existing loaders are unchanged.
+The continuous readers support EDF (`.edf`), BioSemi (`.bdf`), BrainVision
+(`.vhdr`, `.eeg`, `.vmrk`) and EEGLAB (`.set` with embedded samples or a separate
+`.fdt`). Companion references must resolve inside the dataset. Files declared
+as epoched or discontinuous require a reader for that recording type. EEGLAB
+files stored as MATLAB 7.3 require the `aeon-neuro[eeg_io]` extra.
 Filters `subjects`, `sessions`, `tasks`, `acqs` and `runs` use BIDS entity values
 without prefixes. No matching recordings is an explicit error report.
 Every supplied filter value must match within the combined selection. A partial
@@ -41,15 +44,38 @@ The returned ordinary dictionary has:
 | `version` | Inspection-report version, currently `2`; separate from source-snapshot versions. |
 | `ready` | Whether all selected sources passed this source inspection. It does not establish that a particular problem or evaluation is ready. |
 | `source_ids` | Every selected recording's root-relative source path, in deterministic order. |
-| `recordings` | Source descriptors when ready; `None` if any source has a blocker. |
-| `events` | Original event columns with explicit recording and table-row IDs when ready; `None` if blocked. |
+| `recordings` | Source descriptors for successfully inspected recordings, or `None` when no recording could be inspected. |
+| `events` | Events for those recordings, with recording IDs, table-row IDs and computed sample positions when available. `None` when no recording could be inspected. |
 | `dataset` | Dataset-level description, README, complete participant table/dictionary, selected participant IDs and consumed-file identities. `None` if dataset metadata could not be inspected. |
 | `issues` | Dictionaries containing `severity`, `code`, `recording_id` and an actionable `message`. |
+| `unverified_event_tables` | Present when a blocked recording has readable event sidecars. Entries keyed by recording ID contain published `columns` and `rows` and the table `path` when available, plus any event `metadata` dictionary and `metadata_origins`. |
 
 Malformed or ambiguous metadata, channel-order/rate conflicts, invalid event
-timing and unreadable or unsupported sources block the catalogue. A broken
-recording cannot silently disappear while the remaining subset looks ready.
-Review the issues or select an explicitly narrower scope before trying again.
+timing and unreadable or unsupported sources make the selection unready for
+loading. The verified part of the catalogue remains visible for review. Select
+a narrower scope explicitly to load a subset.
+
+## Explore possible labels
+
+```python
+from collections import Counter
+
+counts = Counter(
+    event["trial_type"] for event in report["events"] or [] if "trial_type" in event
+)
+print(counts)
+for recording_id, table in report.get("unverified_event_tables", {}).items():
+    values = Counter(
+        row["trial_type"] for row in table.get("rows", []) if "trial_type" in row
+    )
+    print(recording_id, values)
+```
+
+Look up the meanings of event codes in each recording's `events_metadata` or
+the unverified table's `metadata`. The counts describe published values. Case
+counts depend on the label mapping, windows and exclusions in the recipe.
+Unverified rows can be used for label discovery while source timing or reader
+errors are resolved.
 
 Missing optional participant/channel/event tables produce warnings. Known header
 facts remain available; missing participant attributes, session identities and
@@ -158,14 +184,16 @@ with open_bids_eeg_recording("/data/nm000245", descriptor) as raw:
     values = raw.get_data(start=0, stop=min(128, raw.n_times))
 ```
 
-The opener checks saved metadata file hashes, signal file size and the decoded
-header. The same report can open files in a byte-identical copy with different
-modification times. Use the returned MNE object to read samples and close it
-when finished.
+The opener resolves the recording files again and checks that each appears in
+the snapshot. It verifies hashes for sidecars, BrainVision headers and markers,
+and EEGLAB `.set` files with external signals. Signal file sizes and decoded
+headers must also match. The report can open files in a byte-identical copy with
+different modification times. Use the MNE object in a `with` block to close it.
 
-To check every signal byte against a trusted release checksum, add
-`expected_sha256` to the recording descriptor before opening it. By default
-the signal check covers only size and the decoded header.
+`expected_sha256` checks the recording's entry file against a trusted checksum.
+For BrainVision or split EEGLAB, the entry is the `.vhdr` or `.set`; the `.eeg`
+or `.fdt` binary is a separate file. By default the check for signal bytes
+covers file size and the decoded header.
 
 File snapshots are local stale-input checks, not signatures or a filesystem
 transaction. Keep inspected inputs immutable during use. Metadata additions do
@@ -178,8 +206,8 @@ identities and full processing supports still need an explicit evaluation policy
 The adapter consumes BIDS sources and produces source facts; it does not parse
 or migrate problem documents. Its report/snapshot version and the authored
 `format_version` identify different contracts. New problem types can use the
-same inspected facts when those inputs remain sufficient. Other modalities or
-companion-file layouts need appropriate source adapters.
+same inspected facts when those inputs remain sufficient. Other modalities
+need appropriate source adapters.
 
 Retain authored problem documents separately from source evidence. Reinspect
 when adopting corrected source metadata or a different selection. The inspector

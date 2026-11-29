@@ -1,7 +1,7 @@
 # Loaded BIDS recordings and aligned metadata
 
-`load_bids_dataset` loads local EDF/BDF recordings and returns their complete
-source metadata through `EEGDatasetInfo`. It reuses the existing
+`load_bids_dataset` loads continuous local EDF, BDF, BrainVision and EEGLAB
+recordings and returns their source metadata through `EEGDatasetInfo`. It uses the
 [source inspector](bids-problem-input.md), snapshots and source opener. Loading
 does not infer a target, change channel units/order, apply a montage or preprocess
 signals. The existing `load_bids_data` interface and its format support are unchanged.
@@ -21,12 +21,11 @@ in `(recording, channel, sample)` order. Otherwise the result is a list of 2D
 arrays; no padding, reordering or resampling makes them stackable. Every owned
 source handle is closed, including when a later recording fails to load.
 
-For large sources, retain metadata-only inspection and selected case
-materialization instead. `EEGDatasetInfo(inspect_bids_eeg(...))` creates a metadata
-view without reading signals, but does not itself load or verify signal content.
-The constructor requires a ready version-2 inspection report and checks selected
-source/event identities and coordinates. Inspection failures remain explicit
-errors, including their original blocking messages.
+For large sources, inspect the metadata first and materialize selected cases.
+`EEGDatasetInfo(report)` constructs a metadata view from a ready version-2
+inspection report and checks selected source identities, events and coordinates.
+Review blocking diagnostics and narrow the selection explicitly before loading
+a subset of a study. Other recordings may still be visible in a blocked report.
 
 ## Inspect source facts
 

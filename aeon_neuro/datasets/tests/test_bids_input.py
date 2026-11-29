@@ -1,4 +1,4 @@
-"""Exercise source inspection and selected reading with tiny generated BDF files."""
+"""Exercise source inspection and selected reading with small EEG-BIDS datasets."""
 
 import hashlib
 import json
@@ -10,6 +10,8 @@ import edfio
 import mne
 import numpy as np
 import pytest
+from mne_bids import BIDSPath
+from scipy.io import savemat
 
 from aeon_neuro.datasets import (
     EEGDatasetInfo,
@@ -19,6 +21,7 @@ from aeon_neuro.datasets import (
     open_bids_eeg_recording,
 )
 from aeon_neuro.datasets import _bids_input as adapter
+from aeon_neuro.utils.bids import convert_eeg_to_bids
 
 
 @pytest.fixture
@@ -142,10 +145,10 @@ def test_recording_duration_allows_one_sample(bids, samples, warns):
 
 @pytest.mark.parametrize(
     "fault",
-    ["channels", "rate", "sample_alias", "ambiguous", "sidecar_tie", "unsupported"],
+    ["channels", "rate", "sample_alias", "ambiguous", "sidecar_tie", "bad_header"],
 )
-def test_blockers_return_diagnostics_without_partial_catalogue(bids, fault):
-    """A broken selected recording cannot disappear into an apparently valid subset."""
+def test_blockers_preserve_catalogue_for_review(bids, fault):
+    """Keep inspected recordings visible when a different recording blocks loading."""
     root, paths = bids
     stem = paths[-1].name.removesuffix("_eeg.bdf")
     if fault == "channels":
@@ -172,8 +175,17 @@ def test_blockers_return_diagnostics_without_partial_catalogue(bids, fault):
         paths[-1].rename(paths[-1].with_suffix(".vhdr"))
     report = inspect_bids_eeg(root)
     assert not report["ready"]
-    assert report["recordings"] is None and report["events"] is None
     assert len(report["source_ids"]) == 2
+    if fault == "ambiguous":
+        assert report["recordings"] is None and report["events"] is None
+    else:
+        good_id, blocked_id = report["source_ids"]
+        assert [entry["recording_id"] for entry in report["recordings"]] == [good_id]
+        assert {row["recording_id"] for row in report["events"]} == {good_id}
+        published = report["unverified_event_tables"][blocked_id]["rows"][0]
+        assert published["onset"] == "1" and "bids_onset_sample" not in published
+        with pytest.raises(ValueError, match="metadata must be ready"):
+            load_bids_dataset(root)
     errors = [issue for issue in report["issues"] if issue["severity"] == "error"]
     assert errors and errors[0]["message"]
 
@@ -265,6 +277,143 @@ def test_edf_sources_use_the_same_metadata_and_reader_boundary(bids):
     assert report["ready"] and report["source_ids"][0].endswith(".edf")
     with open_bids_eeg_recording(root, report["recordings"][0]) as raw:
         assert raw.get_data(start=48, stop=80).shape == (2, 32)
+
+
+def test_converted_brainvision_exposes_labels_and_tracks_companions(tmp_path):
+    """Inspect a real conversion and verify every linked file on reopen."""
+    pytest.importorskip("pybv")
+    raw = mne.io.RawArray(
+        np.arange(512).reshape(2, 256) * 1e-7,
+        mne.create_info(["C3", "C4"], 32, "eeg"),
+        verbose=False,
+    )
+    raw.set_annotations(mne.Annotations([1, 4], [0, 0], ["target", "standard"]))
+    destination = BIDSPath(root=tmp_path, subject="01", task="oddball", datatype="eeg")
+    entry = convert_eeg_to_bids(
+        raw, destination, format="BrainVision", allow_preload=True
+    ).fpath
+
+    report = inspect_bids_eeg(tmp_path)
+    assert report["ready"], report["issues"]
+    assert [row["trial_type"] for row in report["events"]] == ["target", "standard"]
+    descriptor = report["recordings"][0]
+    snapshots = descriptor["bids_source"]["files"]
+    binary, markers = entry.with_suffix(".eeg"), entry.with_suffix(".vmrk")
+    assert "sha256" in snapshots[entry.relative_to(tmp_path).as_posix()]
+    assert "sha256" in snapshots[markers.relative_to(tmp_path).as_posix()]
+    assert "sha256" not in snapshots[binary.relative_to(tmp_path).as_posix()]
+    with open_bids_eeg_recording(tmp_path, descriptor) as reopened:
+        assert not reopened.preload
+        np.testing.assert_allclose(reopened.get_data(), raw.get_data(), atol=1e-11)
+
+    incomplete = deepcopy(descriptor)
+    incomplete["bids_source"]["files"].pop(binary.relative_to(tmp_path).as_posix())
+    with pytest.raises(ValueError, match="omits recording file"):
+        open_bids_eeg_recording(tmp_path, incomplete)
+    marker_bytes = markers.read_bytes()
+    markers.write_bytes(b"X" + marker_bytes[1:])
+    with pytest.raises(ValueError, match=r"Inspected source changed: .*\.vmrk"):
+        open_bids_eeg_recording(tmp_path, descriptor)
+    markers.write_bytes(marker_bytes)
+    entry.write_bytes(
+        entry.read_bytes().replace(binary.name.encode(), b"../outside.eeg")
+    )
+    with pytest.raises(ValueError, match="Invalid .eeg companion reference"):
+        open_bids_eeg_recording(tmp_path, descriptor)
+
+
+def _add_eeglab(root, *, layout, trials=1, reference=None):
+    entry = root / "sub-03/eeg/sub-03_task-imagery_eeg.set"
+    entry.parent.mkdir(parents=True)
+    values = np.arange(512, dtype="<f4").reshape(2, 256)
+    data = values
+    if layout != "embedded":
+        binary = entry.with_suffix(".fdt")
+        values.T.tofile(binary)
+        data = reference or ("original.fdt" if layout == "renamed" else binary.name)
+    savemat(
+        entry,
+        {
+            "data": data,
+            "nbchan": 2,
+            "trials": trials,
+            "pnts": 256,
+            "srate": 32,
+            "chanlocs": np.array([("C3",), ("C4",)], dtype=[("labels", object)]),
+        },
+        appendmat=False,
+    )
+    entry.with_name("sub-03_task-imagery_events.tsv").write_text(
+        "onset\tduration\ttrial_type\n1\t0\ttarget\n4\t0\tstandard\n"
+    )
+    return entry, values
+
+
+@pytest.mark.parametrize("layout", ["split", "embedded", "renamed"])
+def test_eeglab_loads_with_bdf_and_preserves_label_sources(bids, layout):
+    """Inspect and load both continuous SET layouts in the same catalogue as BDF."""
+    root, _ = bids
+    entry, values = _add_eeglab(root, layout=layout)
+    recording_id = entry.relative_to(root).as_posix()
+    report = inspect_bids_eeg(root)
+    assert report["ready"], report["issues"]
+    assert len(report["recordings"]) == 3
+    assert [
+        row["trial_type"]
+        for row in report["events"]
+        if row["recording_id"] == recording_id
+    ] == ["target", "standard"]
+    descriptor = report["recordings"][-1]
+    snapshots = descriptor["bids_source"]["files"]
+    assert ("sha256" in snapshots[recording_id]) == (layout != "embedded")
+    signals, info = load_bids_dataset(root)
+    assert signals.shape == (3, 2, 256) and info.source_ids[-1] == recording_id
+    np.testing.assert_allclose(signals[-1], values.astype(float) * 1e-6)
+
+    if layout != "embedded":
+        binary = entry.with_suffix(".fdt")
+        with binary.open("ab") as stream:
+            stream.write(b"x")
+        with pytest.raises(ValueError, match=r"Inspected source changed: .*\.fdt"):
+            open_bids_eeg_recording(root, descriptor)
+
+
+def test_epoched_eeglab_keeps_published_label_values(bids):
+    """Sidecar labels stay explorable when the continuous loader is unavailable."""
+    root, _ = bids
+    entry, _ = _add_eeglab(root, layout="embedded", trials=2)
+    recording_id = entry.relative_to(root).as_posix()
+    (root / "task-imagery_events.json").write_text(
+        '{"trial_type":{"Levels":{"target":"Target","standard":"Standard"}}}'
+    )
+    report = inspect_bids_eeg(root)
+    assert not report["ready"] and len(report["recordings"]) == 2
+    assert any(
+        issue["recording_id"] == recording_id
+        and issue["code"] == "unsupported_recording"
+        for issue in report["issues"]
+    )
+    published = report["unverified_event_tables"][recording_id]
+    assert [row["trial_type"] for row in published["rows"]] == ["target", "standard"]
+    assert published["metadata"]["trial_type"]["Levels"]["target"] == "Target"
+    with pytest.raises(ValueError, match="require an epoch reader"):
+        load_bids_dataset(root)
+
+
+def test_eeglab_rejects_unsafe_links_before_decoding(bids, monkeypatch):
+    """A same-stem FDT cannot mask an unsafe reference in the SET file."""
+    root, _ = bids
+    _add_eeglab(root, layout="split", reference="../outside.fdt")
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("The unsafe recording reached the decoder")
+
+    monkeypatch.setattr(adapter, "load_eeg_to_mne", unexpected)
+    report = inspect_bids_eeg(root, subjects="03")
+    assert not report["ready"]
+    assert any(
+        "Invalid .fdt companion reference" in i["message"] for i in report["issues"]
+    )
 
 
 def test_changed_header_closes_the_newly_owned_handle(bids, monkeypatch):
@@ -499,7 +648,9 @@ def test_malformed_or_ambiguous_recording_sidecars_block_catalogue(sidecars, fau
             )
     report = inspect_bids_eeg(root)
     assert not report["ready"]
-    assert report["recordings"] is None and report["events"] is None
+    assert [entry["recording_id"] for entry in report["recordings"]] == [
+        paths[1].relative_to(root).as_posix()
+    ]
     assert any(
         issue["recording_id"].endswith(paths[0].name)
         for issue in report["issues"]
