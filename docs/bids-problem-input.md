@@ -54,9 +54,10 @@ Review the issues or select an explicitly narrower scope before trying again.
 Missing optional participant/channel/event tables produce warnings. Known header
 facts remain available; missing participant attributes, session identities and
 event rows are not invented. An event-epoch problem still needs actual events.
-Published discontinuities and duration discrepancies are reported and retained,
-without automatic clipping, interpolation or source corrections. This is not
-a complete BIDS validator or an artifact detector.
+Inspection reports published discontinuities and leaves the source values intact.
+It warns when `RecordingDuration` differs from the decoded recording length by
+more than one sample period. This accepts the MNE-BIDS convention of writing the
+last sample's time as the duration.
 
 Descriptors retain actual channel order, rate, exact sample count, first sample,
 native channel types and FIFF unit codes. Sidecars do not rescale or retype the
@@ -137,13 +138,12 @@ during inspection. These checks are not a filesystem transaction; keep sources
 immutable during use. Missing optional metadata is explicit through `None` and
 diagnostics. Malformed tables/JSON block the catalogue.
 
-Version 2 adds dataset/recording sidecars and reserves `bids_onset_sample`.
-Earlier version-1 source snapshots remain readable by
-`open_bids_eeg_recording`; their saved meaning is unchanged, without adopting
-new sidecars. Reinspect to obtain the expanded report. Authored problem/binding
-format version 1 is unchanged. The [loaded metadata view](bids-dataset-info.md)
-reuses this report for paired selection and caller-reported history. Scientific
-choices remain explicit in case recipes.
+Report version 2 adds dataset and recording sidecars and reserves
+`bids_onset_sample`. `open_bids_eeg_recording` still accepts earlier version-1
+source snapshots. Reinspect to include newly available metadata in the report.
+The [loaded metadata view](bids-dataset-info.md) reuses this report for paired
+selection and caller-reported history. Scientific choices remain explicit in
+case recipes.
 
 ## Open an explicitly selected source
 
@@ -158,16 +158,14 @@ with open_bids_eeg_recording("/data/nm000245", descriptor) as raw:
     values = raw.get_data(start=0, stop=min(128, raw.n_times))
 ```
 
-Only the selected source is opened. Saved metadata-file SHA256 checks, source
-size/modification time and decoded headers are checked before returning an owned
-lazy Raw handle. The caller explicitly reads samples and closes the handle;
-inspection itself remains metadata-only. The source files are unchanged.
+The opener checks saved metadata file hashes, signal file size and the decoded
+header. The same report can open files in a byte-identical copy with different
+modification times. Use the returned MNE object to read samples and close it
+when finished.
 
-Source size/time and header agreement are **not full content verification**.
-For trusted release checks, add `expected_sha256` to each recording descriptor
-before opening it. The opener verifies that signal checksum during source
-opening, reading every byte of the selected file. Inspection does not
-invent a release checksum or transfer missing files.
+To check every signal byte against a trusted release checksum, add
+`expected_sha256` to the recording descriptor before opening it. By default
+the signal check covers only size and the decoded header.
 
 File snapshots are local stale-input checks, not signatures or a filesystem
 transaction. Keep inspected inputs immutable during use. Metadata additions do

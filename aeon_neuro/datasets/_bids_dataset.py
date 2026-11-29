@@ -9,29 +9,39 @@ from aeon_neuro.datasets._dataset_info import EEGDatasetInfo
 def load_bids_dataset(
     root, *, subjects=None, sessions=None, tasks=None, acqs=None, runs=None
 ):
-    """Load supported BIDS recordings with their inspected source metadata.
+    """Load EEG samples and metadata from a local BIDS dataset.
 
     Parameters
     ----------
-    root : path-like
-        Local BIDS root containing EDF/BDF sources. No acquisition occurs.
+    root : str or path-like
+        Path to a BIDS dataset directory containing EDF or BDF recordings.
     subjects, sessions, tasks, acqs, runs : str, list of str or None, default=None
-        Exact BIDS selections passed to ``inspect_bids_eeg``.
+        BIDS entity values without prefixes. None selects all values for that
+        entity. Every requested value must match within the combined selection.
 
     Returns
     -------
     X : np.ndarray or list of np.ndarray
-        Complete recordings in source order. Equal shapes, channel names/order
-        and sampling rates produce a 3D array; otherwise a list of 2D arrays.
+        Samples in source order. If shape, channel names and order, and sampling
+        rate match across recordings, the result is an array with shape
+        (n_recordings, n_channels, n_samples). Otherwise it is a list of arrays
+        with shape (n_channels, n_samples) for each recording.
     info : EEGDatasetInfo
-        Aligned metadata, source facts and events, without inferring a target.
+        Recording metadata and source events in the same recording order as X.
+
+    Raises
+    ------
+    OSError
+        If the dataset directory is missing or a file cannot be read after
+        inspection.
+    ValueError
+        If the selection fails inspection or a file fails verification when
+        reopened.
 
     Notes
     -----
-    This explicit operation reads complete signals into memory and closes each
-    owned source handle on success or failure. It reuses inspected snapshots and
-    the source opener. It does not modify the legacy ``load_bids_data`` loader,
-    expand companion-file support or apply preprocessing/montage corrections.
+    This function reads complete recordings into memory and closes each source
+    file. Use ``inspect_bids_eeg`` to preview metadata before loading samples.
     """
     info = EEGDatasetInfo(
         inspect_bids_eeg(

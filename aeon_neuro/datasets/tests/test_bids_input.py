@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import os
+import shutil
 from copy import deepcopy
 
 import edfio
@@ -121,6 +123,24 @@ def test_selection_reads_only_chosen_source_and_exact_samples(bids, monkeypatch)
 
 
 @pytest.mark.parametrize(
+    "samples, warns",
+    [(254, True), (255, False), (256, False), (257, False), (258, True)],
+)
+def test_recording_duration_allows_one_sample(bids, samples, warns):
+    """Accept the final sample's timestamp as well as the full duration."""
+    root, _ = bids
+    metadata = {"SamplingFrequency": 32, "RecordingDuration": samples / 32}
+    (root / "task-imagery_eeg.json").write_text(json.dumps(metadata))
+
+    report = inspect_bids_eeg(root, subjects=["01"])
+    assert report["ready"]
+    assert report["recordings"][0]["eeg_metadata"]["RecordingDuration"] == samples / 32
+    assert (
+        any(issue["code"] == "duration_mismatch" for issue in report["issues"]) == warns
+    )
+
+
+@pytest.mark.parametrize(
     "fault",
     ["channels", "rate", "sample_alias", "ambiguous", "sidecar_tie", "unsupported"],
 )
@@ -174,6 +194,24 @@ def test_optional_tables_remain_unknown_instead_of_inferred(bids):
     assert "participant.cohort" not in report["recordings"][0]
 
 
+def test_recording_reopens_after_touch_or_copy_without_timestamps(
+    bids, tmp_path_factory
+):
+    """A saved descriptor can be used after touching files or moving to a copy."""
+    root, paths = bids
+    descriptor = inspect_bids_eeg(root, subjects=["01"])["recordings"][0]
+    channels = root / descriptor["sidecar_paths"]["channels"]
+    for path in (paths[0], channels):
+        stat = path.stat()
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+
+    copied = tmp_path_factory.mktemp("copied-bids") / "source"
+    shutil.copytree(root, copied, copy_function=shutil.copyfile)
+    for directory in (root, copied):
+        with open_bids_eeg_recording(directory, descriptor) as raw:
+            assert raw.n_times == descriptor["n_samples"]
+
+
 @pytest.mark.parametrize("changed", ["signal", "metadata", "checksum", "version"])
 def test_stale_or_untrusted_sources_fail_before_decode(bids, monkeypatch, changed):
     """Saved file snapshots and optional content checks precede the reader."""
@@ -183,9 +221,10 @@ def test_stale_or_untrusted_sources_fail_before_decode(bids, monkeypatch, change
         with paths[0].open("ab") as stream:
             stream.write(b"x")
     elif changed == "metadata":
-        (root / "participants.tsv").write_text(
-            "participant_id\tcohort\nsub-01\tchanged\n"
-        )
+        path = root / "participants.tsv"
+        stat = path.stat()
+        path.write_bytes(path.read_bytes().replace(b"control", b"changed"))
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
     elif changed == "checksum":
         descriptor["expected_sha256"] = hashlib.sha256(b"wrong source").hexdigest()
     else:

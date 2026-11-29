@@ -491,9 +491,14 @@ def _inspect(root, bids_path, issues, dataset):
                 "rows retained for explicit interval review",
             )
         duration = metadata.get("RecordingDuration")
-        if (
-            isinstance(duration, (int, float))
-            and duration != raw.n_times / raw.info["sfreq"]
+        # MNE-BIDS writes the last sample's time, one sample period short of
+        # the full duration. Compute both bounds directly to avoid subtraction
+        # error at exactly one sample.
+        sfreq = raw.info["sfreq"]
+        min_duration = (raw.n_times - 1) / sfreq
+        max_duration = (raw.n_times + 1) / sfreq
+        if isinstance(duration, (int, float)) and not (
+            min_duration <= duration <= max_duration
         ):
             _issue(
                 issues,
@@ -531,44 +536,38 @@ def _inspect(root, bids_path, issues, dataset):
 def inspect_bids_eeg(
     root, *, subjects=None, sessions=None, tasks=None, acqs=None, runs=None
 ):
-    """Inspect local BIDS EEG headers and tables for explicit problem planning.
+    """Read headers and metadata for EEG recordings in a local BIDS dataset.
 
     Parameters
     ----------
-    root : path-like
-        Existing local BIDS root. No downloads or complete signal hashes occur.
+    root : str or path-like
+        Path to an existing BIDS dataset directory.
     subjects, sessions, tasks, acqs, runs : str, list of str or None, default=None
-        MNE-BIDS entity selections, without entity prefixes. None selects all.
-        EDF/BDF are supported; discovered BrainVision/EEGLAB sources are reported
-        as unsupported rather than silently omitted.
+        BIDS entity values without prefixes. None selects all values for that
+        entity. Every requested value must match within the combined selection.
 
     Returns
     -------
-    dict
-        Version-2 inspection report with ready, source_ids, dataset, recordings,
-        events and issues. Dataset facts retain optional description/README,
-        the complete participant table/dictionary and selected participant IDs.
-        Issues have severity, code, recording_id and message.
-        Any blocking error sets recordings/events to None, preventing a silently
-        partial catalogue. Warnings preserve unknown facts and caller decisions.
-        Successful descriptors retain header facts, EEG and events JSON origins,
-        original tables and local file snapshots. Participant attributes use
-        literal flat keys such as participant.group. Events preserve columns
-        and add bids_event_id/bids_event_row, identifying published table rows,
-        plus exact integer bids_onset_sample coordinates where available. Unknown
-        and off-grid onsets retain None; negative/outside onsets remain source context.
-        Recording descriptors retain optional electrodes/coordsystem sidecars,
-        a matching scans row and sidecar paths. TSV values stay strings; geometry
-        values and row order do not alter the decoded channel layout or units.
+    report : dict
+        Version-2 report with ``source_ids``, ``dataset``, ``recordings``,
+        ``events`` and ``issues``. Source IDs are paths relative to ``root``.
+        The recording entries include headers, sidecar data and the files used
+        during inspection. Events include their original columns, row IDs and
+        sample positions when known. Each issue has a severity, code, recording
+        ID and message. Errors set ``ready`` to False and ``recordings`` and
+        ``events`` to None.
+
+    Raises
+    ------
+    FileNotFoundError
+        If ``root`` is missing or is not a directory.
 
     Notes
     -----
-    Inspection opens supported native headers, never get_data. The native reader
-    supplies names, sample rate/count, types and FIFF unit codes; sidecars do not
-    rescale/retype samples. Sampling-rate/channel-order conflicts block planning.
-    Missing optional tables are warnings, not invented labels or identities.
-    No targets, quality eligibility, processing or evaluation are inferred.
-    This is source inspection, not full BIDS validation or content certification.
+    This function reads EDF and BDF headers without loading or hashing the
+    signal samples. Unsupported formats, unmatched selections and conflicts
+    between headers and sidecars are reported in ``issues``. Missing optional
+    tables produce warnings. The function leaves the source files as they are.
     """
     root = Path(root).expanduser().resolve()
     if not root.is_dir():
@@ -636,29 +635,36 @@ def inspect_bids_eeg(
 
 
 def open_bids_eeg_recording(root, descriptor):
-    """Verify an inspected local source snapshot and return an owned lazy Raw.
+    """Open one previously inspected EEG recording for reading with MNE.
 
     Parameters
     ----------
-    root : path-like
-        Root containing the same inspected local files.
+    root : str or path-like
+        Path to a BIDS dataset directory containing the inspected files.
     descriptor : dict
-        A recording from inspect_bids_eeg. Optional expected_sha256 supplies a
-        trusted primary-signal checksum, verified here by reading all file bytes.
-        Without it, unchanged size/mtime and decoded headers do not certify
-        unchanged content. Metadata snapshots always use complete SHA256 hashes.
+        An entry from the ``recordings`` list returned by ``inspect_bids_eeg``.
+        An optional ``expected_sha256`` gives the full signal file checksum as
+        a lowercase hexadecimal string.
 
     Returns
     -------
-    mne.io.BaseRaw
-        Newly owned, non-preloaded native recording. The caller must close it;
-        Context-manager use closes the handle on success and failure.
+    raw : mne.io.BaseRaw
+        Recording opened without loading the samples into memory. Use a ``with``
+        block or call ``close()`` when finished.
+
+    Raises
+    ------
+    OSError
+        If a source file is missing or cannot be read.
+    ValueError
+        If the saved file information is unsupported, a path resolves outside
+        the BIDS root, or a file fails verification.
 
     Notes
     -----
-    Saved metadata files are pinned; new files do not silently redefine the
-    saved catalogue. Reinspect to adopt changed metadata or source selections.
-    This local adapter neither downloads files nor executes the problem schema.
+    The metadata file hashes, signal file size and decoded header must match
+    the inspection. A full signal hash is checked only when ``expected_sha256``
+    is supplied. Reinspect to use new or changed metadata files.
     """
     root = Path(root).expanduser().resolve()
     snapshot = descriptor.get("bids_source", {})
@@ -667,9 +673,15 @@ def open_bids_eeg_recording(root, descriptor):
     recording_id = descriptor["recording_id"]
     if recording_id not in snapshot["files"]:
         raise ValueError("Source snapshot omits its signal file")
+    # Timestamps detect some changes during inspection. They need not match
+    # across checkouts of the same data. Keep reading older saved snapshots.
     for name, expected in snapshot["files"].items():
-        actual = _snapshot(_path(root, name), metadata="sha256" in expected)
-        if actual != expected:
+        path = _path(root, name)
+        if name == recording_id:
+            unchanged = path.stat().st_size == expected.get("size")
+        else:
+            unchanged = _hash(path) == expected.get("sha256")
+        if not unchanged:
             raise ValueError(f"Inspected source changed: {name}")
     signal = _path(root, recording_id)
     digest = descriptor.get("expected_sha256")

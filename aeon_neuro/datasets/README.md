@@ -45,7 +45,9 @@ still validate dense channel/sample axes, numeric types and supplied units.
 
 `inspect_bids_eeg` inspects supported EDF/BDF source headers and sidecars.
 `load_bids_dataset` loads recordings with shared information through the verified
-source opener. Existing case helpers accept that information and retain source
-provenance in `dataset.info`. Explicitly supplied channel rows remain available
-when an unrelated sidecar path is supplied; only an explicit absent channel
-sidecar marks those rows unavailable. See [BIDS loading](../../docs/bids-dataset-info.md).
+source opener. Reopening checks metadata hashes, signal size and the decoded
+header, so identical copies can have different file timestamps. Existing case
+helpers accept that information and retain source provenance in `dataset.info`.
+Explicitly supplied channel rows remain available when an unrelated sidecar path
+is supplied. Only an explicit absent channel sidecar marks those rows
+unavailable. See [BIDS loading](../../docs/bids-dataset-info.md).
