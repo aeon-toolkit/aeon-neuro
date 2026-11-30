@@ -4,6 +4,7 @@ __all__ = [
     "CommonSpatialPatterns",
     "RiemannianSpatialFilter",
     "TRCommonSpatialPatterns",
+    "TimeDelayEmbedding",
     "UMAPChannelCreator",
     "XDAWN",
 ]
@@ -13,6 +14,8 @@ from aeon_neuro.transformations.collection.channel_creation._csp import (
 )
 from aeon_neuro.transformations.collection.channel_creation._rsf import (
     RiemannianSpatialFilter,
+from aeon_neuro.transformations.collection.channel_creation._time_delay_embedding import (  # noqa: E501
+    TimeDelayEmbedding,
 )
 from aeon_neuro.transformations.collection.channel_creation._trcsp import (
     TRCommonSpatialPatterns,

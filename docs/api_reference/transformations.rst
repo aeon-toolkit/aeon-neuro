@@ -64,6 +64,7 @@ Collection
     DownsampleCollectionTransformer
     ERPCovariances
     LogVariance
+    TangentSpace
     TimeCrop
     XDAWNCovariances
 
@@ -80,5 +81,6 @@ Channel creation
     CommonSpatialPatterns
     RiemannianSpatialFilter
     TRCommonSpatialPatterns
+    TimeDelayEmbedding
     UMAPChannelCreator
     XDAWN
