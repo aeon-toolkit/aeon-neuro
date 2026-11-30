@@ -284,7 +284,12 @@ def test_rsf_csp_init_is_never_worse_than_csp():
 def test_rsf_random_state_makes_random_init_reproducible():
     """Test the same random_state gives the same filters."""
     X, y = _data()
-    params = {"n_components": 2, "solver": "trust-constr", "max_iter": 3}
+    params = {
+        "n_components": 2,
+        "solver": "trust-constr",
+        "init": "random",
+        "max_iter": 3,
+    }
 
     rsf1 = RiemannianSpatialFilter(random_state=0, **params).fit(X, y)
     rsf2 = RiemannianSpatialFilter(random_state=0, **params).fit(X, y)

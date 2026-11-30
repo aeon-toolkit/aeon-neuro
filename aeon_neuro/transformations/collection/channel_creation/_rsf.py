@@ -39,10 +39,10 @@ class RiemannianSpatialFilter(BaseCollectionTransformer):
           ignored.
         - ``"trust-constr"``: numerical optimisation with the trust-region
           method of ``scipy.optimize.minimize``, the default in [1]_.
-    init : {"random", "csp"}, default="random"
-        Starting filters for the numerical solver. ``"random"`` uses a random
-        orthonormal matrix, ``"csp"`` uses the first ``n_components`` Common
-        Spatial Pattern filters. If the optimiser ends further from the
+    init : {"csp", "random"}, default="csp"
+        Starting filters for the numerical solver. ``"csp"`` uses the first
+        ``n_components`` Common Spatial Pattern filters, ``"random"`` uses a
+        random orthonormal matrix. If the optimiser ends further from the
         optimum than it started, the starting filters are kept.
     max_iter : int, default=1000
         Maximum number of iterations of the numerical solver.
@@ -163,7 +163,7 @@ class RiemannianSpatialFilter(BaseCollectionTransformer):
         n_components=4,
         covariance_estimator="scm",
         solver="eig",
-        init="random",
+        init="csp",
         max_iter=1000,
         random_state=None,
     ):
