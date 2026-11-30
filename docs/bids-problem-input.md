@@ -48,6 +48,7 @@ the same guard as `load_bids_data`, before any native header is opened.
 | `recordings` | A tuple of `RecordingInfo` views for successfully inspected recordings. Each view includes its source events with row IDs and any computed sample positions. |
 | `dataset` | Dataset-level description, README, complete participant table/dictionary, selected participant IDs and consumed-file identities. `None` if dataset metadata could not be inspected. |
 | `issues` | `BIDSInspectionIssue` records with `severity`, `code`, `recording_id` and `message`. |
+| `event_timing` | The declared interpretation of published samples, or `None` when using the default checks. |
 | `unverified_event_tables` | `BIDSEventTable` records keyed by blocked source ID. Each exposes published `columns` and `rows`, the table `path`, and any event `metadata` and `metadata_origins`. |
 
 Malformed or ambiguous metadata, channel-order/rate conflicts, invalid event
@@ -98,16 +99,45 @@ zero-based `bids_event_row` and an exact integer `bids_onset_sample` where the
 onset lies on the decoded sample grid. These IDs identify rows of the published
 table. Negative onsets remain source context, with a warning when outside the
 recording. Unknown `onset="n/a"` and off-grid onsets have distinct diagnostics
-and retain `bids_onset_sample=None`. `EEGDatasetInfo.events_for_cases()` omits
-unknown onsets because they cannot locate epochs. Supplied sample columns must be integers, agree with one
-another, and match onset when it has an exact grid coordinate.
+and retain `bids_onset_sample=None`. `EEGDatasetInfo.events_for_cases()` uses
+published onsets and omits rows with unknown onsets. By default, supplied
+sample columns must be integers, agree with one another, and match onset
+when it has an exact grid coordinate.
 `bids_onset_sample` is computed from onset seconds and the decoded rate, measured
 from the recording's first stored sample. An exact coordinate is provided even when the published table has no sample
-column. Select source events and an explicit epoch recipe before extraction;
-the case engine still rejects intervals without exact sample bounds. The four added names are reserved: an existing source
-column with one of those names blocks inspection rather than being overwritten.
+column. Select source events and an explicit epoch recipe before extraction.
+The case engine requires exact sample bounds. The added names are reserved.
+A source column with one of these names blocks inspection.
 Unknown `duration="n/a"` is preserved. Quality annotations require a separately
 reviewed interpretation; their mere absence never means that trials are clean.
+
+## Declare a published sample convention
+
+Some sources store one-based event indices and round `onset` to a fixed number
+of decimal places. For ERP CORE P3 v1.1.1, `sample` matches the embedded EEGLAB
+latency. The first stored sample is 1 in that field, and the published onsets
+have four decimal places. A tolerance of 0.00005 seconds covers half of that
+decimal step.
+
+```python
+timing = {"field": "sample", "index_base": 1, "onset_tolerance": 0.00005}
+report = inspect_bids_eeg("/data/nm000132", tasks="P3", event_timing=timing)
+```
+
+The option supports `field="sample"` and index base 0 or 1. It adds
+`bids_event_sample`, a zero-based integer measured from the first stored sample,
+or `None` when `sample` is absent or `n/a`. The published columns and the
+onset-derived `bids_onset_sample` retain their original meanings. When both
+`sample` and `onset` are available, they must agree within the declared
+tolerance. Any `onset_sample` value must agree with the normalized index
+where both are present. Conflicts still
+block loading. Declaring a convention also reserves `bids_event_sample`.
+The JSON report saves the declaration as `bids_event_timing`.
+
+Case recipes can use the normalized index on the native grid. If processing
+changes the sample grid, map that position through the recorded grid change.
+The notebook demonstrates raw-trigger windows for P3. Display latency and
+other experimental corrections are separate recipe choices.
 
 ## Dataset and additional recording sidecars
 

@@ -14,6 +14,7 @@ from mne_bids import BIDSPath
 from scipy.io import savemat
 
 from aeon_neuro.datasets import (
+    BIDSInspectionReport,
     EEGDatasetInfo,
     inspect_bids_eeg,
     load_bids_dataset,
@@ -552,6 +553,107 @@ def test_normalized_event_samples_preserve_original_columns(bids, column):
     if column:
         assert row[column] == "32"
     assert event_path.read_bytes() == before
+
+
+def test_declared_sample_index_base_replays_bids_events(bids):
+    """Preserve published timing while resolving one-based sample coordinates."""
+    root, paths = bids
+    event_path = paths[0].with_name("sub-01_task-imagery_events.tsv")
+    event_path.write_text(
+        "onset\tduration\ttrial_type\tsample\tonset_sample\n"
+        "1.0000\t0\tleft\t33\t32\n"
+        "4.0312\t0\tright\t130\t129\n"
+        "n/a\t0\tleft\t65\tn/a\n"
+        "5.0000\t0\tright\tn/a\tn/a\n",
+        encoding="utf-8",
+    )
+    original = event_path.read_bytes()
+    selection = {"subjects": "01"}
+    assert not inspect_bids_eeg(root, **selection).ready
+    timing = {"field": "sample", "index_base": 1, "onset_tolerance": 0.00005}
+    report = inspect_bids_eeg(root, **selection, event_timing=timing)
+    assert report.ready, report.issues
+    state = json.loads(json.dumps(report.to_dict()))
+    restored = BIDSInspectionReport(state)
+    assert restored.event_timing == timing
+    X, info = load_bids_dataset(root, report=restored)
+    assert X.shape == (1, 2, 256)
+    assert info.to_dict()["bids_event_timing"] == timing
+    assert [row["bids_event_sample"] for row in info.events] == [32, 129, 64, None]
+    assert [row["bids_onset_sample"] for row in info.events] == [32, None, None, 160]
+    assert (info.events[1]["sample"], info.events[1]["onset"]) == ("130", "4.0312")
+    assert event_path.read_bytes() == original
+    fresh, fresh_info = load_bids_dataset(root, **selection, event_timing=timing)
+    np.testing.assert_array_equal(fresh, X)
+    assert fresh_info.events == info.events
+
+    with pytest.raises(ValueError, match="before replay"):
+        load_bids_dataset(root, report=restored, event_timing=timing)
+    state["events"][1]["bids_event_sample"] = 130
+    with pytest.raises(ValueError, match="Normalized event sample disagrees"):
+        load_bids_dataset(root, report=BIDSInspectionReport(state))
+
+
+@pytest.mark.parametrize(
+    "sample, onset_sample, message",
+    [
+        ("131", "n/a", "declared index base"),
+        ("130", "130", "resolved sample"),
+        ("130.5", "n/a", "must be an integer"),
+    ],
+)
+def test_declared_sample_index_base_rejects_other_conflicts(
+    bids, sample, onset_sample, message
+):
+    """A declared convention still rejects contradictory source metadata."""
+    root, paths = bids
+    paths[0].with_name("sub-01_task-imagery_events.tsv").write_text(
+        "onset\tduration\tsample\tonset_sample\n"
+        f"4.0312\t0\t{sample}\t{onset_sample}\n",
+        encoding="utf-8",
+    )
+    timing = {"field": "sample", "index_base": 1, "onset_tolerance": 0.00005}
+    report = inspect_bids_eeg(root, subjects="01", event_timing=timing)
+    assert not report.ready
+    assert report.event_timing == timing
+    assert any(
+        issue.severity == "error" and message in issue.message
+        for issue in report.issues
+    )
+    assert (
+        report.unverified_event_tables[report.source_ids[0]].rows[0]["sample"] == sample
+    )
+
+
+@pytest.mark.parametrize(
+    "change", [{"field": "onset"}, {"index_base": True}, {"onset_tolerance": -1}]
+)
+def test_declared_sample_index_base_rejects_invalid_options(bids, change):
+    """Reject misspecified conventions before inspecting the files."""
+    timing = {"field": "sample", "index_base": 1, "onset_tolerance": 0.00005}
+    with pytest.raises(ValueError, match="event_timing"):
+        inspect_bids_eeg(bids[0], event_timing=timing | change)
+
+
+def test_declared_sample_index_base_preserves_reserved_source_columns(bids):
+    """Only a chosen sample convention needs to reserve its output column."""
+    root, paths = bids
+    paths[0].with_name("sub-01_task-imagery_events.tsv").write_text(
+        "onset\tduration\tsample\tbids_event_sample\n1\t0\t32\tpublished\n",
+        encoding="utf-8",
+    )
+    report = inspect_bids_eeg(root, subjects="01")
+    assert report.ready
+    assert report.recordings[0].events[0]["bids_event_sample"] == "published"
+    timing = {"field": "sample", "index_base": 0, "onset_tolerance": 0}
+    report = inspect_bids_eeg(root, subjects="01", event_timing=timing)
+    assert not report.ready
+    assert (
+        report.unverified_event_tables[report.source_ids[0]].rows[0][
+            "bids_event_sample"
+        ]
+        == "published"
+    )
 
 
 @pytest.mark.parametrize(

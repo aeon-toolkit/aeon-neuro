@@ -50,6 +50,8 @@ entity filters or a reviewed report and returns full recordings with aligned
 `EEGDatasetInfo`. It checks metadata hashes, signal file sizes and the decoded
 header, so identical copies can have different file timestamps. Supply
 `external_roots` at inspection and loading when source files use shared storage.
+Use `event_timing` during inspection to declare a published sample index base
+and onset tolerance. The reviewed report carries that declaration into replay.
 Existing case helpers retain source provenance in `dataset.info`.
 Explicitly supplied channel rows remain available when an unrelated sidecar path
 is supplied. Only an explicit absent channel sidecar marks those rows

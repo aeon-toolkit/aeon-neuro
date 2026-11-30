@@ -20,6 +20,7 @@ from aeon_neuro.datasets._bids_signal import (
     _recording_files,
     _storage_roots,
 )
+from aeon_neuro.datasets._bids_timing import _event_timing, _normalized_event_sample
 from aeon_neuro.datasets._info_view import _event_onset, _event_sample
 from aeon_neuro.utils._bids_json import _read_bids_json, _read_eeg_json
 from aeon_neuro.utils.data_io import load_eeg_to_mne
@@ -291,17 +292,22 @@ def _recording_sidecars(root, bids_path, descriptor, read_metadata, issues):
         )
 
 
-def _events(rows, recording_id, sfreq, n_samples, issues):
+def _events(rows, recording_id, sfreq, n_samples, issues, event_timing):
     events = []
     unknown, off_grid, outside = 0, 0, 0
+    reserved_names = {
+        "recording_id",
+        "bids_event_id",
+        "bids_event_row",
+        "bids_onset_sample",
+    }
+    columns = ("sample", "onset_sample")
+    if event_timing is not None:
+        reserved_names.add("bids_event_sample")
+        columns = ("onset_sample",)
     for index, original in enumerate(rows):
         row = dict(original)
-        reserved = {
-            "recording_id",
-            "bids_event_id",
-            "bids_event_row",
-            "bids_onset_sample",
-        } & row.keys()
+        reserved = reserved_names & row.keys()
         if reserved:
             raise ValueError(
                 f"Event columns shadow adapter identities: {sorted(reserved)}"
@@ -312,16 +318,21 @@ def _events(rows, recording_id, sfreq, n_samples, issues):
             duration = row["duration"]
             length = None if duration == "n/a" else float(duration)
             valid = length is None or (np.isfinite(length) and length >= 0)
+            normalized = None
+            if event_timing is not None:
+                normalized = _normalized_event_sample(row, sfreq, event_timing)
+                row["bids_event_sample"] = normalized
+            expected = sample if normalized is None else normalized
             declared = []
-            for column in ("sample", "onset_sample"):
+            for column in columns:
                 if row.get(column, "n/a") != "n/a":
                     position = float(row[column])
                     valid = valid and np.isfinite(position) and position.is_integer()
                     declared.append(position)
-                    if sample is not None and position != sample:
+                    if expected is not None and position != expected:
                         raise ValueError(
                             f"{column}={row[column]} disagrees with "
-                            f"onset sample {sample}"
+                            f"resolved sample {expected}"
                         )
             if declared:
                 valid = valid and all(value == declared[0] for value in declared)
@@ -344,6 +355,9 @@ def _events(rows, recording_id, sfreq, n_samples, issues):
             unknown += 1
         else:
             off_grid += sample is None
+        if normalized is not None:
+            outside += not 0 <= normalized < n_samples
+        elif onset is not None:
             outside += not 0 <= onset < n_samples / sfreq
     # BIDS permits pre-recording events and continuous-valued onsets. Retain them
     # for explicit selection; exact epoch extraction remains the case engine's job.
@@ -359,7 +373,7 @@ def _events(rows, recording_id, sfreq, n_samples, issues):
             issues,
             recording_id,
             "event_off_grid",
-            f"{off_grid} event onsets lack exact sample coordinates; "
+            f"{off_grid} published onsets do not fall exactly on the sample grid; "
             "source rows retained",
         )
     if outside:
@@ -367,12 +381,14 @@ def _events(rows, recording_id, sfreq, n_samples, issues):
             issues,
             recording_id,
             "event_outside_recording",
-            f"{outside} event onsets are outside the recording; source rows retained",
+            f"{outside} events are outside the recording; source rows retained",
         )
     return events
 
 
-def _inspect(root, bids_path, issues, dataset, event_table, external_roots):
+def _inspect(
+    root, bids_path, issues, dataset, event_table, external_roots, event_timing
+):
     relative = bids_path.fpath.relative_to(root)
     recording_id = relative.as_posix()
     if not bids_path.subject:
@@ -522,7 +538,12 @@ def _inspect(root, bids_path, issues, dataset, event_table, external_roots):
             raise ValueError("Channel table order/names disagree with decoded header")
         descriptor["channel_metadata"] = channel_rows
         events = _events(
-            event_rows, recording_id, raw.info["sfreq"], raw.n_times, issues
+            event_rows,
+            recording_id,
+            raw.info["sfreq"],
+            raw.n_times,
+            issues,
+            event_timing,
         )
         if any(
             row["onset"] != "n/a"
@@ -592,6 +613,7 @@ def inspect_bids_eeg(
     acqs=None,
     runs=None,
     external_roots=(),
+    event_timing=None,
 ):
     """Read headers and metadata for EEG recordings in a local BIDS dataset.
 
@@ -605,6 +627,12 @@ def inspect_bids_eeg(
     external_roots : sequence of (str or path-like), default=()
         Existing directories where source symlinks may resolve. By default,
         files must resolve under the BIDS dataset root.
+    event_timing : dict or None, default=None
+        Optional interpretation of published event samples. Set ``field`` to
+        ``"sample"``, ``index_base`` to 0 or 1, and ``onset_tolerance`` to the
+        maximum difference from the published onset in seconds. Normalized
+        positions are available as ``bids_event_sample``. None uses the
+        default timing checks.
 
     Returns
     -------
@@ -620,7 +648,7 @@ def inspect_bids_eeg(
     FileNotFoundError
         If ``root`` is missing or is not a directory.
     ValueError
-        If an external storage root is not a directory.
+        If an external storage root or event timing declaration is invalid.
 
     Notes
     -----
@@ -634,6 +662,8 @@ def inspect_bids_eeg(
     if not root.is_dir():
         raise FileNotFoundError(f"BIDS root is not a directory: {root}")
     external_roots = _storage_roots(external_roots)
+    event_timing = _event_timing(event_timing)
+    timing_state = {} if event_timing is None else {"bids_event_timing": event_timing}
     try:
         paths = _find_bids_paths(
             root,
@@ -656,6 +686,7 @@ def inspect_bids_eeg(
                 recordings=None,
                 events=None,
                 dataset=None,
+                **timing_state,
             )
         )
     paths = sorted(paths, key=lambda path: str(path.fpath))
@@ -675,6 +706,7 @@ def inspect_bids_eeg(
                 recordings=None,
                 events=None,
                 issues=issues,
+                **timing_state,
             )
         )
     for path in paths:
@@ -684,7 +716,13 @@ def inspect_bids_eeg(
             warnings.simplefilter("always")
             try:
                 descriptor, rows = _inspect(
-                    root, path, issues, dataset, event_table, external_roots
+                    root,
+                    path,
+                    issues,
+                    dataset,
+                    event_table,
+                    external_roots,
+                    event_timing,
                 )
             except NotImplementedError as exc:
                 _issue(issues, recording_id, "unsupported_recording", exc, "error")
@@ -707,6 +745,7 @@ def inspect_bids_eeg(
         recordings=recordings or None,
         events=events if recordings else None,
         dataset=dataset,
+        **timing_state,
     )
     if unverified_event_tables:
         report["unverified_event_tables"] = unverified_event_tables

@@ -4,7 +4,7 @@
 published event values, save and replay the reviewed selection, and build
 classification cases. It runs offline on a generated dataset. Set
 `AEON_NEURO_P3_ROOT` to a local ERP CORE v1.1.1 BIDS directory with P3 participant
-021 to run the optional label and timing comparison.
+021 to check the published sample convention and build raw-trigger P3 cases.
 
 `classification.ipynb` generates BrainVision recordings, converts them to BIDS,
 aligns explicitly mapped channel names/orders and constructs labelled windows.

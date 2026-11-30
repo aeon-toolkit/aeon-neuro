@@ -5,6 +5,7 @@ from numbers import Real
 
 import numpy as np
 
+from aeon_neuro.datasets._bids_timing import _event_timing, _normalized_event_sample
 from aeon_neuro.datasets._classification import (
     _channels,
     _identifier,
@@ -360,6 +361,7 @@ class EEGDatasetInfo:
             )
             raise ValueError(f"The supplied metadata must be ready: {messages}")
         report = deepcopy(report)
+        event_timing = _event_timing(report.get("bids_event_timing"))
         try:
             entries = report["recordings"]
             if not isinstance(entries, list):
@@ -383,13 +385,18 @@ class EEGDatasetInfo:
                 if sample is not None:
                     sample = _integer(sample, "bids_onset_sample")
                 onset = _event_onset(row["onset"])
-                expected = (
-                    None
-                    if onset is None
-                    else _event_sample(onset, by_id[recording_id]["sampling_frequency"])
-                )
+                sfreq = by_id[recording_id]["sampling_frequency"]
+                expected = None if onset is None else _event_sample(onset, sfreq)
                 if sample != expected:
                     raise ValueError("Event sample disagrees with its source onset")
+                if event_timing is not None:
+                    normalized = row["bids_event_sample"]
+                    if normalized is not None:
+                        normalized = _integer(normalized, "bids_event_sample")
+                    if normalized != _normalized_event_sample(row, sfreq, event_timing):
+                        raise ValueError(
+                            "Normalized event sample disagrees with its source"
+                        )
                 identity = (recording_id, row["bids_event_id"])
                 if identity in seen:
                     raise ValueError("Duplicate event identity in supplied metadata")

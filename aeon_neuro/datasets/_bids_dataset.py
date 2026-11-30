@@ -18,6 +18,7 @@ def load_bids_dataset(
     runs=None,
     report=None,
     external_roots=(),
+    event_timing=None,
 ):
     """Load EEG samples and metadata from a local BIDS dataset.
 
@@ -30,10 +31,13 @@ def load_bids_dataset(
         entity. Every requested value must match within the combined selection.
     report : BIDSInspectionReport or None, default=None
         Load this reviewed selection without discovering recordings again.
-        Entity filters must be omitted when supplying a report.
+        Entity filters and ``event_timing`` must be omitted with a report.
     external_roots : sequence of (str or path-like), default=()
         Existing directories where source symlinks may resolve. Supply these
         again when loading saved reports that use external storage.
+    event_timing : dict or None, default=None
+        Published sample convention passed to ``inspect_bids_eeg`` when
+        discovering recordings. A saved report carries its own convention.
 
     Returns
     -------
@@ -69,11 +73,14 @@ def load_bids_dataset(
             acqs=acqs,
             runs=runs,
             external_roots=external_roots,
+            event_timing=event_timing,
         )
     elif not isinstance(report, BIDSInspectionReport):
         raise ValueError("report must be a BIDSInspectionReport")
     elif any(value is not None for value in (subjects, sessions, tasks, acqs, runs)):
         raise ValueError("Supply an inspection report or entity filters, not both")
+    elif event_timing is not None:
+        raise ValueError("Supply event_timing during inspection, before replay")
     info = EEGDatasetInfo(report.to_dict())
     if not info.source_ids or any(issue.severity == "error" for issue in report.issues):
         raise ValueError("The inspection report must contain a ready selection")

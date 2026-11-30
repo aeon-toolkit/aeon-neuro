@@ -4,6 +4,7 @@ from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass
 
+from aeon_neuro.datasets._bids_timing import _event_timing
 from aeon_neuro.datasets._dataset_info import RecordingInfo
 
 
@@ -59,6 +60,7 @@ class BIDSInspectionReport:
         fields = {"source_ids", "issues", "recordings", "events", "dataset"}
         if type(state.get("ready")) is not bool or not fields <= state.keys():
             raise ValueError("Incomplete BIDS inspection state")
+        _event_timing(state.get("bids_event_timing"))
         self._state = deepcopy(state)
 
     @property
@@ -80,6 +82,11 @@ class BIDSInspectionReport:
     def dataset(self):
         """Dataset description, participant metadata and related source files."""
         return deepcopy(self._state["dataset"])
+
+    @property
+    def event_timing(self):
+        """Declared published sample convention, or None for default checks."""
+        return deepcopy(self._state.get("bids_event_timing"))
 
     @property
     def recordings(self):

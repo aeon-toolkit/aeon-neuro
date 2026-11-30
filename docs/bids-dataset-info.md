@@ -41,6 +41,9 @@ X, info = load_bids_dataset("/data/study", report=reviewed)
 A replay uses the saved source IDs in their original order. Use an equivalent
 local copy by passing its BIDS root. If links resolve to shared storage, pass
 the approved `external_roots` at load time, including when replaying a report.
+For a fresh selection, `event_timing` can declare a published sample convention.
+A replay uses the convention in its saved report. See the event timing example
+in the [BIDS inspection guide](bids-problem-input.md).
 
 ## Inspect source facts
 
