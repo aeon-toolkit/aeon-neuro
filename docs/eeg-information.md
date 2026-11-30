@@ -130,10 +130,11 @@ Measured source electrodes are not silently converted to model geometry.
 ## BIDS sources and case construction
 
 `inspect_bids_eeg` reads local EDF, BDF, BrainVision and EEGLAB headers and
-sidecars for continuous recordings. Some embedded SET files load samples during
-inspection, depending on the MNE reader. `load_bids_dataset` returns complete
-recordings and aligned information through an explicit verified opener. The
-loader closes its recording handles on success or failure.
+sidecars for continuous recordings and returns a `BIDSInspectionReport`.
+Some embedded SET files load samples during inspection, depending on the MNE
+reader. `load_bids_dataset` accepts entity filters or the reviewed report and
+returns complete recordings and aligned information. It closes its recording
+handles on success or failure.
 Original events, channels, participants, acquisition fields and source geometry
 remain available. Decoded EEG samples use volts; source sidecar units retain
 their original meaning.

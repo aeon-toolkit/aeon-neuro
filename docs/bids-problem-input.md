@@ -22,33 +22,33 @@ For explicit whole-recording loading and paired signal/metadata selection, see
 from aeon_neuro.datasets import inspect_bids_eeg
 
 report = inspect_bids_eeg("/data/nm000245", subjects=["1"])
-for issue in report["issues"]:
-    print(issue["severity"], issue["recording_id"], issue["message"])
+for issue in report.issues:
+    print(issue.severity, issue.recording_id, issue.message)
 ```
 
 The continuous readers support EDF (`.edf`), BioSemi (`.bdf`), BrainVision
 (`.vhdr`, `.eeg`, `.vmrk`) and EEGLAB (`.set` with embedded samples or a separate
-`.fdt`). Companion references must resolve inside the dataset. Files declared
+`.fdt`). Files must resolve inside the dataset by default. Use
+`external_roots=["/data/shared-eeg"]` for sources, sidecars or companions linked
+into a shared directory. Files declared
 as epoched or discontinuous require a reader for that recording type. EEGLAB
 files stored as MATLAB 7.3 require the `aeon-neuro[eeg_io]` extra.
 Filters `subjects`, `sessions`, `tasks`, `acqs` and `runs` use BIDS entity values
 without prefixes. No matching recordings is an explicit error report.
 Every supplied filter value must match within the combined selection. A partial
-match such as `subjects=["1,", "2"]` is a blocking selection diagnostic, using
+match such as `subjects=["1", "typo"]` is a blocking selection diagnostic, using
 the same guard as `load_bids_data`, before any native header is opened.
 
-The returned ordinary dictionary has:
+`BIDSInspectionReport` exposes these properties.
 
 | Field | Meaning |
 | --- | --- |
-| `version` | Inspection-report version, currently `2`; separate from source-snapshot versions. |
 | `ready` | Whether all selected sources passed this source inspection. It does not establish that a particular problem or evaluation is ready. |
 | `source_ids` | Every selected recording's root-relative source path, in deterministic order. |
-| `recordings` | Source descriptors for successfully inspected recordings, or `None` when no recording could be inspected. |
-| `events` | Events for those recordings, with recording IDs, table-row IDs and computed sample positions when available. `None` when no recording could be inspected. |
+| `recordings` | A tuple of `RecordingInfo` views for successfully inspected recordings. Each view includes its source events with row IDs and any computed sample positions. |
 | `dataset` | Dataset-level description, README, complete participant table/dictionary, selected participant IDs and consumed-file identities. `None` if dataset metadata could not be inspected. |
-| `issues` | Dictionaries containing `severity`, `code`, `recording_id` and an actionable `message`. |
-| `unverified_event_tables` | Present when a blocked recording has readable event sidecars. Entries keyed by recording ID contain published `columns` and `rows` and the table `path` when available, plus any event `metadata` dictionary and `metadata_origins`. |
+| `issues` | `BIDSInspectionIssue` records with `severity`, `code`, `recording_id` and `message`. |
+| `unverified_event_tables` | `BIDSEventTable` records keyed by blocked source ID. Each exposes published `columns` and `rows`, the table `path`, and any event `metadata` and `metadata_origins`. |
 
 Malformed or ambiguous metadata, channel-order/rate conflicts, invalid event
 timing and unreadable or unsupported sources make the selection unready for
@@ -61,17 +61,18 @@ a narrower scope explicitly to load a subset.
 from collections import Counter
 
 counts = Counter(
-    event["trial_type"] for event in report["events"] or [] if "trial_type" in event
+    event["trial_type"]
+    for recording in report.recordings
+    for event in recording.events
+    if "trial_type" in event
 )
 print(counts)
-for recording_id, table in report.get("unverified_event_tables", {}).items():
-    values = Counter(
-        row["trial_type"] for row in table.get("rows", []) if "trial_type" in row
-    )
+for recording_id, table in report.unverified_event_tables.items():
+    values = Counter(row["trial_type"] for row in table.rows if "trial_type" in row)
     print(recording_id, values)
 ```
 
-Look up the meanings of event codes in each recording's `events_metadata` or
+Look up the meanings of event codes in each recording's `events_json` or
 the unverified table's `metadata`. The counts describe published values. Case
 counts depend on the label mapping, windows and exclusions in the recipe.
 Unverified rows can be used for label discovery while source timing or reader
@@ -136,12 +137,12 @@ Each recording additionally provides:
 | `events_metadata`, `events_metadata_origins` | Effective event column definitions from `*_events.json`, with contributing files and root-relative origins by field. The recording snapshot includes each contributing dictionary. |
 
 ```python
-if report["ready"]:
-    participants = report["dataset"]["participants"]
-    for recording in report["recordings"]:
-        print(recording["recording_id"], recording["sidecar_paths"])
-        if recording["coordsystem"] is not None:
-            print(recording["coordsystem"].get("EEGCoordinateUnits"))
+if report.ready:
+    participants = report.dataset["participants"]
+    for recording in report.recordings:
+        print(recording.recording_id, recording.metadata["sidecar_paths"])
+        if recording.coordsystem is not None:
+            print(recording.coordsystem.get("EEGCoordinateUnits"))
 ```
 
 Electrode/coordinate files use public MNE-BIDS sidecar matching, retaining strict
@@ -164,31 +165,27 @@ during inspection. These checks are not a filesystem transaction; keep sources
 immutable during use. Missing optional metadata is explicit through `None` and
 diagnostics. Malformed tables/JSON block the catalogue.
 
-Report version 2 adds dataset and recording sidecars and reserves
-`bids_onset_sample`. `open_bids_eeg_recording` still accepts earlier version-1
-source snapshots. Reinspect to include newly available metadata in the report.
+`report.to_dict()` returns detached version-2 state for saving with JSON.
+Pass the decoded dictionary to `BIDSInspectionReport` to restore it.
+Reinspect to include newly available metadata in the report.
 The [loaded metadata view](bids-dataset-info.md) reuses this report for paired
 selection and caller-reported history. Scientific choices remain explicit in
 case recipes.
 
-## Open an explicitly selected source
+## Load the reviewed selection
 
 ```python
-from aeon_neuro.datasets import open_bids_eeg_recording
+from aeon_neuro.datasets import load_bids_dataset
 
-if not report["ready"]:
-    raise ValueError(report["issues"])
-
-descriptor = report["recordings"][0]
-with open_bids_eeg_recording("/data/nm000245", descriptor) as raw:
-    values = raw.get_data(start=0, stop=min(128, raw.n_times))
+X, info = load_bids_dataset("/data/nm000245", report=report)
 ```
 
-The opener resolves the recording files again and checks that each appears in
+Loading resolves the recording files again and checks that each appears in
 the snapshot. It verifies hashes for sidecars, BrainVision headers and markers,
 and EEGLAB `.set` files with external signals. Signal file sizes and decoded
 headers must also match. The report can open files in a byte-identical copy with
-different modification times. Use the MNE object in a `with` block to close it.
+different modification times. The caller supplies any allowed `external_roots`
+again because those paths depend on the local machine.
 
 `expected_sha256` checks the recording's entry file against a trusted checksum.
 For BrainVision or split EEGLAB, the entry is the `.vhdr` or `.set`; the `.eeg`

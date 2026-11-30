@@ -4,7 +4,7 @@ Data
 ====
 
 OpenNeuro fetching and preparation
----------------------------------
+-----------------------------------
 
 .. autofunction:: aeon_neuro.datasets.fetch_openneuro_dataset
 
@@ -57,6 +57,11 @@ BIDS inspection and loading
 
 .. autofunction:: aeon_neuro.datasets.inspect_bids_eeg
 
-.. autofunction:: aeon_neuro.datasets.open_bids_eeg_recording
+.. autoclass:: aeon_neuro.datasets.BIDSInspectionReport
+   :members:
+
+.. autoclass:: aeon_neuro.datasets.BIDSInspectionIssue
+
+.. autoclass:: aeon_neuro.datasets.BIDSEventTable
 
 .. autofunction:: aeon_neuro.datasets.load_bids_dataset

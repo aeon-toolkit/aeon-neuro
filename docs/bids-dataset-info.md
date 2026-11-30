@@ -2,7 +2,7 @@
 
 `load_bids_dataset` loads continuous local EDF, BDF, BrainVision and EEGLAB
 recordings and returns their source metadata through `EEGDatasetInfo`. It uses the
-[source inspector](bids-problem-input.md), snapshots and source opener. Loading
+[source inspector](bids-problem-input.md) and checks inspected files before reading. Loading
 does not infer a target, change channel units/order, apply a montage or preprocess
 signals. The existing `load_bids_data` interface and its format support are unchanged.
 
@@ -21,11 +21,26 @@ in `(recording, channel, sample)` order. Otherwise the result is a list of 2D
 arrays; no padding, reordering or resampling makes them stackable. Every owned
 source handle is closed, including when a later recording fails to load.
 
-For large sources, inspect the metadata first and materialize selected cases.
-`EEGDatasetInfo(report)` constructs a metadata view from a ready version-2
-inspection report and checks selected source identities, events and coordinates.
-Review blocking diagnostics and narrow the selection explicitly before loading
-a subset of a study. Other recordings may still be visible in a blocked report.
+Inspect metadata before deciding how many recordings to read into memory. To
+load the exact selection already reviewed, supply `report` and omit entity
+filters. `EEGDatasetInfo(report.to_dict())` constructs a metadata-only view
+from a ready report. Review blocking diagnostics and inspect a narrower
+selection before loading a workable subset.
+
+```python
+import json
+
+from aeon_neuro.datasets import BIDSInspectionReport, inspect_bids_eeg, load_bids_dataset
+
+report = inspect_bids_eeg("/data/study", subjects=["01"])
+saved = json.dumps(report.to_dict())
+reviewed = BIDSInspectionReport(json.loads(saved))
+X, info = load_bids_dataset("/data/study", report=reviewed)
+```
+
+A replay uses the saved source IDs in their original order. Use an equivalent
+local copy by passing its BIDS root. If links resolve to shared storage, pass
+the approved `external_roots` at load time, including when replaying a report.
 
 ## Inspect source facts
 

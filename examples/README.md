@@ -1,8 +1,10 @@
 # Examples
 
 `bids_inspection.ipynb` shows how to check an existing BIDS selection, find
-published event values and map them to classification labels. It builds four
-cases from a generated dataset so the notebook can run offline.
+published event values, save and replay the reviewed selection, and build
+classification cases. It runs offline on a generated dataset. Set
+`AEON_NEURO_P3_ROOT` to a local ERP CORE v1.1.1 BIDS directory with P3 participant
+021 to run the optional label and timing comparison.
 
 `classification.ipynb` generates BrainVision recordings, converts them to BIDS,
 aligns explicitly mapped channel names/orders and constructs labelled windows.

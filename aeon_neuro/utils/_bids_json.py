@@ -6,20 +6,29 @@ from pathlib import Path
 from mne_bids import get_bids_path_from_fname
 
 
-def _read_eeg_json(bids_path, *, read_json=None):
+def _read_eeg_json(bids_path, *, read_json=None, allow_linked_directory=False):
     """Read the required EEG JSON metadata for a recording."""
-    metadata, origins = _read_bids_json(bids_path, "eeg", read_json=read_json)
+    metadata, origins = _read_bids_json(
+        bids_path,
+        "eeg",
+        read_json=read_json,
+        allow_linked_directory=allow_linked_directory,
+    )
     if not origins["sources"]:
         raise ValueError(f"No applicable EEG JSON metadata for {bids_path.basename}")
     return metadata, origins
 
 
-def _read_bids_json(bids_path, suffix, *, read_json=None):
+def _read_bids_json(bids_path, suffix, *, read_json=None, allow_linked_directory=False):
     """Combine applicable ancestor JSON objects, rejecting same-level ambiguity."""
     if bids_path.root is None:
         raise ValueError("A BIDS root is required for JSON inheritance.")
     root = Path(bids_path.root).resolve()
-    directory = bids_path.fpath.parent.resolve()
+    # The inspection caller checks linked paths as it opens them. Walk the
+    # dataset's directory names to retain its inheritance and relative origins.
+    directory = bids_path.fpath.parent.absolute()
+    if not allow_linked_directory:
+        directory = directory.resolve()
     try:
         relative = directory.relative_to(root)
     except ValueError as exc:

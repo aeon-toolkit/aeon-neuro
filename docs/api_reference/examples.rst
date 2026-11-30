@@ -5,8 +5,9 @@ Examples
 
 The `BIDS inspection notebook
 <https://github.com/aeon-toolkit/aeon-neuro/blob/main/examples/bids_inspection.ipynb>`_
-shows how to check local BIDS EEG, explore its event labels and choose
-event windows for classification.
+shows how to check local BIDS EEG, replay the reviewed selection and choose
+event labels and windows for classification. An optional ERP CORE P3 check
+compares published onsets with sample indices.
 
 The classification notebook generates a complete BrainVision to BIDS to
 classification workflow with explicit channel mapping and participant-held-out

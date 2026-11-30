@@ -45,10 +45,11 @@ still validate dense channel/sample axes, numeric types and supplied units.
 
 `inspect_bids_eeg` reads headers and sidecars for continuous EDF, BDF,
 BrainVision and EEGLAB. A blocked recording can still expose its published
-event labels through the inspection report.
-`load_bids_dataset` loads recordings with shared information through the verified
-source opener. Reopening checks metadata hashes, signal file sizes and the
-decoded header, so identical copies can have different file timestamps.
+event labels through the named inspection report. `load_bids_dataset` accepts
+entity filters or a reviewed report and returns full recordings with aligned
+`EEGDatasetInfo`. It checks metadata hashes, signal file sizes and the decoded
+header, so identical copies can have different file timestamps. Supply
+`external_roots` at inspection and loading when source files use shared storage.
 Existing case helpers retain source provenance in `dataset.info`.
 Explicitly supplied channel rows remain available when an unrelated sidecar path
 is supplied. Only an explicit absent channel sidecar marks those rows

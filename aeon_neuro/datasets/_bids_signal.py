@@ -12,14 +12,33 @@ from aeon_neuro.utils.data_io import _brainvision_references
 _EEG_EXTENSIONS = (".edf", ".bdf", ".vhdr", ".set")
 
 
-def _path(root, name):
-    path = root / name
-    if not path.resolve().is_relative_to(root):
-        raise ValueError(f"Source must remain inside the BIDS root: {name}")
+def _storage_roots(external_roots):
+    roots = tuple(Path(path).expanduser().resolve() for path in external_roots)
+    for path in roots:
+        if not path.is_dir():
+            raise ValueError(f"External storage root is not a directory: {path}")
+    return roots
+
+
+def _path(root, name, external_roots=()):
+    relative = Path(name)
+    if (
+        not relative.parts
+        or relative.is_absolute()
+        or PureWindowsPath(name).drive
+        or "\\" in str(name)
+        or ".." in relative.parts
+    ):
+        raise ValueError(f"Expected a root-relative BIDS path: {name}")
+    path = root / relative
+    resolved = path.resolve()
+    if not any(resolved.is_relative_to(base) for base in (root, *external_roots)):
+        raise ValueError(f"Source is outside the BIDS root and allowed storage: {name}")
+    # The native readers use the dataset filename to find adjacent companions.
     return path
 
 
-def _companion(root, entry, reference, suffix):
+def _companion(root, entry, reference, suffix, external_roots):
     relative = Path(reference)
     if (
         relative.is_absolute()
@@ -29,7 +48,8 @@ def _companion(root, entry, reference, suffix):
         or relative.suffix != suffix
     ):
         raise ValueError(f"Invalid {suffix} companion reference in {entry.name}")
-    return _path(root, entry.parent / relative)
+    name = (entry.parent / relative).relative_to(root).as_posix()
+    return _path(root, name, external_roots)
 
 
 def _mat_inventory(path):
@@ -73,7 +93,7 @@ def _eeglab_data_reference(path):
     return reference if isinstance(reference, str) else None
 
 
-def _recording_files(root, entry):
+def _recording_files(root, entry, external_roots):
     """Return paths mapped to whether they contain metadata only."""
     match entry.suffix:
         case ".vhdr":
@@ -87,16 +107,21 @@ def _recording_files(root, entry):
                 raise ValueError(
                     "BrainVision header needs DataFile and MarkerFile links"
                 )
-            signal = _companion(root, entry, references["DataFile"], ".eeg")
-            markers = _companion(root, entry, references["MarkerFile"], ".vmrk")
+            signal = _companion(
+                root, entry, references["DataFile"], ".eeg", external_roots
+            )
+            markers = _companion(
+                root, entry, references["MarkerFile"], ".vmrk", external_roots
+            )
             return {entry: True, signal: False, markers: True}
         case ".set":
             reference = _eeglab_data_reference(entry)
             if reference is not None:
-                signal = _companion(root, entry, reference, ".fdt")
+                signal = _companion(root, entry, reference, ".fdt", external_roots)
                 if not signal.exists():
                     # MNE also tries the same-stem FDT after BIDS tooling renames
                     # the files without updating a stale relative reference.
-                    signal = _path(root, entry.with_suffix(".fdt"))
+                    name = entry.with_suffix(".fdt").relative_to(root).as_posix()
+                    signal = _path(root, name, external_roots)
                 return {entry: True, signal: False}
     return {entry: False}

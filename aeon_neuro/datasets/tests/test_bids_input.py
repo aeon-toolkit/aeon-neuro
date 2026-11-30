@@ -18,7 +18,6 @@ from aeon_neuro.datasets import (
     inspect_bids_eeg,
     load_bids_dataset,
     make_event_cases,
-    open_bids_eeg_recording,
 )
 from aeon_neuro.datasets import _bids_input as adapter
 from aeon_neuro.utils.bids import convert_eeg_to_bids
@@ -81,7 +80,7 @@ def test_inspection_and_metadata_view_never_read_or_hash_signals(bids, monkeypat
 
     monkeypatch.setattr(adapter, "_hash", metadata_hash)
     monkeypatch.setattr(mne.io.BaseRaw, "get_data", unexpected_read)
-    report = inspect_bids_eeg(root)
+    report = inspect_bids_eeg(root).to_dict()
     assert report["ready"] and len(report["recordings"]) == 2
     first = report["recordings"][0]
     assert first["participant.cohort"] == "control"
@@ -103,7 +102,7 @@ def test_inspection_and_metadata_view_never_read_or_hash_signals(bids, monkeypat
 def test_selection_reads_only_chosen_source_and_exact_samples(bids, monkeypatch):
     """Opening a selected source preserves samples and owns only its handle."""
     root, paths = bids
-    report = inspect_bids_eeg(root)
+    report = inspect_bids_eeg(root).to_dict()
     selected = report["recordings"][-1]
     selected["expected_sha256"] = adapter._hash(paths[-1])
     opened = []
@@ -114,14 +113,14 @@ def test_selection_reads_only_chosen_source_and_exact_samples(bids, monkeypatch)
         return original(path, **kwargs)
 
     monkeypatch.setattr(adapter, "load_eeg_to_mne", watched)
-    with open_bids_eeg_recording(root, selected) as raw:
+    with adapter._open_bids_eeg_recording(root, selected) as raw:
         values = raw.get_data(picks=["C4", "C3"], start=144, stop=176)
     assert opened == [paths[-1]]
     with original(paths[-1], preload=False, verbose=False) as raw:
         np.testing.assert_array_equal(
             values, raw.get_data(picks=["C4", "C3"], start=144, stop=176)
         )
-    subset = inspect_bids_eeg(root, subjects=["01"])
+    subset = inspect_bids_eeg(root, subjects=["01"]).to_dict()
     assert subset["source_ids"] == [paths[0].relative_to(root).as_posix()]
 
 
@@ -135,7 +134,7 @@ def test_recording_duration_allows_one_sample(bids, samples, warns):
     metadata = {"SamplingFrequency": 32, "RecordingDuration": samples / 32}
     (root / "task-imagery_eeg.json").write_text(json.dumps(metadata))
 
-    report = inspect_bids_eeg(root, subjects=["01"])
+    report = inspect_bids_eeg(root, subjects=["01"]).to_dict()
     assert report["ready"]
     assert report["recordings"][0]["eeg_metadata"]["RecordingDuration"] == samples / 32
     assert (
@@ -173,7 +172,7 @@ def test_blockers_preserve_catalogue_for_review(bids, fault):
             paths[-1].with_name(name).write_text("name\ttype\nC3\tEEG\nC4\tEEG\n")
     else:
         paths[-1].rename(paths[-1].with_suffix(".vhdr"))
-    report = inspect_bids_eeg(root)
+    report = inspect_bids_eeg(root).to_dict()
     assert not report["ready"]
     assert len(report["source_ids"]) == 2
     if fault == "ambiguous":
@@ -196,7 +195,7 @@ def test_optional_tables_remain_unknown_instead_of_inferred(bids):
     for path in paths:
         path.with_name(path.name.removesuffix("_eeg.bdf") + "_events.tsv").unlink()
     (root / "participants.tsv").unlink()
-    report = inspect_bids_eeg(root)
+    report = inspect_bids_eeg(root).to_dict()
     assert report["ready"] and report["events"] == []
     assert {issue["code"] for issue in report["issues"]} >= {
         "events_missing",
@@ -211,7 +210,7 @@ def test_recording_reopens_after_touch_or_copy_without_timestamps(
 ):
     """A saved descriptor can be used after touching files or moving to a copy."""
     root, paths = bids
-    descriptor = inspect_bids_eeg(root, subjects=["01"])["recordings"][0]
+    descriptor = inspect_bids_eeg(root, subjects=["01"]).to_dict()["recordings"][0]
     channels = root / descriptor["sidecar_paths"]["channels"]
     for path in (paths[0], channels):
         stat = path.stat()
@@ -220,7 +219,7 @@ def test_recording_reopens_after_touch_or_copy_without_timestamps(
     copied = tmp_path_factory.mktemp("copied-bids") / "source"
     shutil.copytree(root, copied, copy_function=shutil.copyfile)
     for directory in (root, copied):
-        with open_bids_eeg_recording(directory, descriptor) as raw:
+        with adapter._open_bids_eeg_recording(directory, descriptor) as raw:
             assert raw.n_times == descriptor["n_samples"]
 
 
@@ -228,7 +227,7 @@ def test_recording_reopens_after_touch_or_copy_without_timestamps(
 def test_stale_or_untrusted_sources_fail_before_decode(bids, monkeypatch, changed):
     """Saved file snapshots and optional content checks precede the reader."""
     root, paths = bids
-    descriptor = deepcopy(inspect_bids_eeg(root)["recordings"][0])
+    descriptor = deepcopy(inspect_bids_eeg(root).to_dict()["recordings"][0])
     if changed == "signal":
         with paths[0].open("ab") as stream:
             stream.write(b"x")
@@ -247,12 +246,12 @@ def test_stale_or_untrusted_sources_fail_before_decode(bids, monkeypatch, change
 
     monkeypatch.setattr(adapter, "load_eeg_to_mne", unexpected)
     with pytest.raises(ValueError):
-        open_bids_eeg_recording(root, descriptor)
+        adapter._open_bids_eeg_recording(root, descriptor)
 
 
 def test_no_matching_sources_is_an_explicit_blocker(bids):
     """A wrong selection is distinguishable from an empty valid dataset."""
-    report = inspect_bids_eeg(bids[0], subjects=["99"])
+    report = inspect_bids_eeg(bids[0], subjects=["99"]).to_dict()
     assert not report["ready"] and report["source_ids"] == []
     assert report["issues"][0]["code"] == "selection_failed"
 
@@ -264,7 +263,7 @@ def test_partial_filter_mismatch_blocks_before_header_inspection(bids, monkeypat
         raise AssertionError("Partial selection reached a source header")
 
     monkeypatch.setattr(adapter, "load_eeg_to_mne", unexpected)
-    report = inspect_bids_eeg(bids[0], subjects=["01", "typo"])
+    report = inspect_bids_eeg(bids[0], subjects=["01", "typo"]).to_dict()
     assert not report["ready"] and report["recordings"] is None
     assert "typo" in report["issues"][0]["message"]
 
@@ -273,9 +272,9 @@ def test_partial_filter_mismatch_blocks_before_header_inspection(bids, monkeypat
 def test_edf_sources_use_the_same_metadata_and_reader_boundary(bids):
     """Both advertised single-file encodings use the shared source opener."""
     root, _ = bids
-    report = inspect_bids_eeg(root, subjects=["01"])
+    report = inspect_bids_eeg(root, subjects=["01"]).to_dict()
     assert report["ready"] and report["source_ids"][0].endswith(".edf")
-    with open_bids_eeg_recording(root, report["recordings"][0]) as raw:
+    with adapter._open_bids_eeg_recording(root, report["recordings"][0]) as raw:
         assert raw.get_data(start=48, stop=80).shape == (2, 32)
 
 
@@ -293,7 +292,7 @@ def test_converted_brainvision_exposes_labels_and_tracks_companions(tmp_path):
         raw, destination, format="BrainVision", allow_preload=True
     ).fpath
 
-    report = inspect_bids_eeg(tmp_path)
+    report = inspect_bids_eeg(tmp_path).to_dict()
     assert report["ready"], report["issues"]
     assert [row["trial_type"] for row in report["events"]] == ["target", "standard"]
     descriptor = report["recordings"][0]
@@ -302,24 +301,82 @@ def test_converted_brainvision_exposes_labels_and_tracks_companions(tmp_path):
     assert "sha256" in snapshots[entry.relative_to(tmp_path).as_posix()]
     assert "sha256" in snapshots[markers.relative_to(tmp_path).as_posix()]
     assert "sha256" not in snapshots[binary.relative_to(tmp_path).as_posix()]
-    with open_bids_eeg_recording(tmp_path, descriptor) as reopened:
+    with adapter._open_bids_eeg_recording(tmp_path, descriptor) as reopened:
         assert not reopened.preload
         np.testing.assert_allclose(reopened.get_data(), raw.get_data(), atol=1e-11)
 
     incomplete = deepcopy(descriptor)
     incomplete["bids_source"]["files"].pop(binary.relative_to(tmp_path).as_posix())
     with pytest.raises(ValueError, match="omits recording file"):
-        open_bids_eeg_recording(tmp_path, incomplete)
+        adapter._open_bids_eeg_recording(tmp_path, incomplete)
     marker_bytes = markers.read_bytes()
     markers.write_bytes(b"X" + marker_bytes[1:])
     with pytest.raises(ValueError, match=r"Inspected source changed: .*\.vmrk"):
-        open_bids_eeg_recording(tmp_path, descriptor)
+        adapter._open_bids_eeg_recording(tmp_path, descriptor)
     markers.write_bytes(marker_bytes)
     entry.write_bytes(
         entry.read_bytes().replace(binary.name.encode(), b"../outside.eeg")
     )
     with pytest.raises(ValueError, match="Invalid .eeg companion reference"):
-        open_bids_eeg_recording(tmp_path, descriptor)
+        adapter._open_bids_eeg_recording(tmp_path, descriptor)
+
+
+def _link(path, target):
+    try:
+        path.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        pytest.skip("Creating symlinks requires Windows Developer Mode or privileges")
+
+
+@pytest.mark.parametrize("linked", ["signal", "subject"])
+def test_shared_storage_requires_explicit_roots(bids, tmp_path_factory, linked):
+    """Replay uses the caller's storage roots and retains the BIDS paths."""
+    root, paths = bids
+    path = paths[0] if linked == "signal" else root / "sub-01"
+    storage = tmp_path_factory.mktemp("shared")
+    target = path.rename(storage / path.name)
+    _link(path, target)
+
+    blocked = inspect_bids_eeg(root)
+    assert not blocked.ready
+    assert blocked.recordings[0].entities["subject"] == "02"
+    assert any("outside the BIDS root" in issue.message for issue in blocked.issues)
+    if linked == "signal":
+        table = blocked.unverified_event_tables[blocked.source_ids[0]]
+        assert [row["trial_type"] for row in table.rows] == ["left", "right"]
+
+    report = inspect_bids_eeg(root, external_roots=[storage])
+    assert report.ready, report.issues
+    assert report.source_ids == blocked.source_ids
+    with pytest.raises(ValueError, match="outside the BIDS root"):
+        load_bids_dataset(root, report=report)
+    X, info = load_bids_dataset(root, report=report, external_roots=[storage])
+    assert X.shape == (2, 2, 256)
+    assert info.source_ids == report.source_ids
+
+    new_storage = tmp_path_factory.mktemp("moved")
+    path.unlink()
+    target = target.rename(new_storage / target.name)
+    _link(path, target)
+    with pytest.raises(ValueError, match="outside the BIDS root"):
+        load_bids_dataset(root, report=report, external_roots=[storage])
+
+
+def test_shared_storage_checks_companions(bids, tmp_path_factory):
+    """EEGLAB sample links follow the same rule as the SET entry file."""
+    root, _ = bids
+    entry, _ = _add_eeglab(root, layout="split")
+    binary = entry.with_suffix(".fdt")
+    storage = tmp_path_factory.mktemp("shared")
+    _link(binary, binary.rename(storage / binary.name))
+    report = inspect_bids_eeg(root, subjects="03", external_roots=[storage])
+    assert report.ready, report.issues
+    X, _ = load_bids_dataset(root, subjects="03", external_roots=[storage])
+    assert X.shape == (1, 2, 256)
+    with pytest.raises(ValueError, match=r"outside the BIDS root.*\.fdt"):
+        load_bids_dataset(root, report=report)
 
 
 def _add_eeglab(root, *, layout, trials=1, reference=None):
@@ -355,7 +412,7 @@ def test_eeglab_loads_with_bdf_and_preserves_label_sources(bids, layout):
     root, _ = bids
     entry, values = _add_eeglab(root, layout=layout)
     recording_id = entry.relative_to(root).as_posix()
-    report = inspect_bids_eeg(root)
+    report = inspect_bids_eeg(root).to_dict()
     assert report["ready"], report["issues"]
     assert len(report["recordings"]) == 3
     assert [
@@ -375,7 +432,7 @@ def test_eeglab_loads_with_bdf_and_preserves_label_sources(bids, layout):
         with binary.open("ab") as stream:
             stream.write(b"x")
         with pytest.raises(ValueError, match=r"Inspected source changed: .*\.fdt"):
-            open_bids_eeg_recording(root, descriptor)
+            adapter._open_bids_eeg_recording(root, descriptor)
 
 
 def test_epoched_eeglab_keeps_published_label_values(bids):
@@ -386,7 +443,7 @@ def test_epoched_eeglab_keeps_published_label_values(bids):
     (root / "task-imagery_events.json").write_text(
         '{"trial_type":{"Levels":{"target":"Target","standard":"Standard"}}}'
     )
-    report = inspect_bids_eeg(root)
+    report = inspect_bids_eeg(root).to_dict()
     assert not report["ready"] and len(report["recordings"]) == 2
     assert any(
         issue["recording_id"] == recording_id
@@ -409,7 +466,7 @@ def test_eeglab_rejects_unsafe_links_before_decoding(bids, monkeypatch):
         raise AssertionError("The unsafe recording reached the decoder")
 
     monkeypatch.setattr(adapter, "load_eeg_to_mne", unexpected)
-    report = inspect_bids_eeg(root, subjects="03")
+    report = inspect_bids_eeg(root, subjects="03").to_dict()
     assert not report["ready"]
     assert any(
         "Invalid .fdt companion reference" in i["message"] for i in report["issues"]
@@ -419,7 +476,7 @@ def test_eeglab_rejects_unsafe_links_before_decoding(bids, monkeypatch):
 def test_changed_header_closes_the_newly_owned_handle(bids, monkeypatch):
     """A descriptor/header mismatch must not leak its source handle."""
     root, paths = bids
-    descriptor = inspect_bids_eeg(root)["recordings"][0]
+    descriptor = inspect_bids_eeg(root).to_dict()["recordings"][0]
     descriptor["n_samples"] += 1
     raw = adapter.load_eeg_to_mne(paths[0], preload=False, verbose=False)
     closed = []
@@ -432,7 +489,7 @@ def test_changed_header_closes_the_newly_owned_handle(bids, monkeypatch):
     monkeypatch.setattr(raw, "close", watched_close)
     monkeypatch.setattr(adapter, "load_eeg_to_mne", lambda *args, **kwargs: raw)
     with pytest.raises(ValueError, match="header differs"):
-        open_bids_eeg_recording(root, descriptor)
+        adapter._open_bids_eeg_recording(root, descriptor)
     assert closed == [True]
 
 
@@ -445,7 +502,7 @@ def test_dataset_sidecars_retain_complete_population_and_selected_scope(bids, ne
     (root / "README.md").write_text(readme, encoding="utf-8", newline=newline)
     dictionary = {"cohort": {"Levels": {"control": "Comparison group"}}}
     (root / "participants.json").write_text(json.dumps(dictionary), encoding="utf-8")
-    report = inspect_bids_eeg(root, subjects=["02"])
+    report = inspect_bids_eeg(root, subjects=["02"]).to_dict()
     assert report["version"] == 2 and report["ready"]
     dataset = report["dataset"]
     assert dataset["description"] == json.loads(
@@ -486,7 +543,7 @@ def test_normalized_event_samples_preserve_original_columns(bids, column):
     values = "1\tn/a\tleft" + ("\t32" if column else "")
     event_path.write_text(header + "\n" + values + "\n", encoding="utf-8")
     before = event_path.read_bytes()
-    report = inspect_bids_eeg(root, subjects=["01"])
+    report = inspect_bids_eeg(root, subjects=["01"]).to_dict()
     assert report["ready"]
     row = report["events"][0]
     assert type(row["bids_onset_sample"]) is int
@@ -515,7 +572,7 @@ def test_invalid_dataset_metadata_and_reserved_sample_block_inspection(bids, fau
         paths[0].with_name("sub-01_task-imagery_events.tsv").write_text(
             "onset\tduration\tbids_onset_sample\n1\t2\t32\n", encoding="utf-8"
         )
-    report = inspect_bids_eeg(root, subjects=["01"])
+    report = inspect_bids_eeg(root, subjects=["01"]).to_dict()
     assert not report["ready"]
     assert report["recordings"] is None and report["events"] is None
     assert report["source_ids"] == [paths[0].relative_to(root).as_posix()]
@@ -567,7 +624,7 @@ def test_recording_sidecars_preserve_source_geometry_and_scan_identity(
         return original_hash(path)
 
     monkeypatch.setattr(adapter, "_hash", metadata_hash)
-    report = inspect_bids_eeg(root)
+    report = inspect_bids_eeg(root).to_dict()
     assert report["ready"]
     first = report["recordings"][0]
     assert first["channel_names"] == ["C3", "C4"]
@@ -602,7 +659,7 @@ def test_new_sidecar_changes_rejected_before_opening_signal(
 ):
     """Every newly consumed metadata file participates in source replay checks."""
     root, _ = sidecars
-    descriptor = inspect_bids_eeg(root)["recordings"][0]
+    descriptor = inspect_bids_eeg(root).to_dict()["recordings"][0]
     with (root / name).open("a", encoding="utf-8") as stream:
         stream.write("\n")
 
@@ -611,7 +668,7 @@ def test_new_sidecar_changes_rejected_before_opening_signal(
 
     monkeypatch.setattr(adapter, "load_eeg_to_mne", unexpected)
     with pytest.raises(ValueError, match="Inspected source changed"):
-        open_bids_eeg_recording(root, descriptor)
+        adapter._open_bids_eeg_recording(root, descriptor)
 
 
 @pytest.mark.parametrize(
@@ -646,7 +703,7 @@ def test_malformed_or_ambiguous_recording_sidecars_block_catalogue(sidecars, fau
             (directory / f"sub-01_space-{space}_electrodes.tsv").write_text(
                 data, encoding="utf-8"
             )
-    report = inspect_bids_eeg(root)
+    report = inspect_bids_eeg(root).to_dict()
     assert not report["ready"]
     assert [entry["recording_id"] for entry in report["recordings"]] == [
         paths[1].relative_to(root).as_posix()
@@ -661,7 +718,7 @@ def test_malformed_or_ambiguous_recording_sidecars_block_catalogue(sidecars, fau
 def test_absent_optional_metadata_stays_unknown(bids):
     """Absent geometry does not become inferred sensor positions or quality."""
     root, _ = bids
-    report = inspect_bids_eeg(root)
+    report = inspect_bids_eeg(root).to_dict()
     assert report["ready"]
     assert report["dataset"]["readme"] is None
     assert report["dataset"]["participants_json"] is None
@@ -682,7 +739,7 @@ def test_missing_coordinate_units_and_scan_row_remain_explicit(sidecars):
     (directory / "sub-01_scans.tsv").write_text(
         "filename\tacq_time\neeg/other_eeg.bdf\tn/a\n", encoding="utf-8"
     )
-    report = inspect_bids_eeg(root, subjects=["01"])
+    report = inspect_bids_eeg(root, subjects=["01"]).to_dict()
     assert report["ready"]
     first = report["recordings"][0]
     assert first["coordsystem"] == {} and first["scan"] is None
@@ -705,7 +762,7 @@ def test_changed_metadata_during_read_is_rejected(bids, monkeypatch):
         return result
 
     monkeypatch.setattr(adapter, "_table", changed)
-    report = inspect_bids_eeg(root)
+    report = inspect_bids_eeg(root).to_dict()
     assert not report["ready"] and report["dataset"] is None
     assert "Metadata changed during inspection" in report["issues"][-1]["message"]
 
@@ -723,7 +780,7 @@ def test_coordinate_system_matches_the_electrode_space(sidecars):
     (directory / "sub-01_space-B_coordsystem.json").write_text(
         '{"EEGCoordinateUnits":"m"}', encoding="utf-8"
     )
-    report = inspect_bids_eeg(root, subjects=["01"])
+    report = inspect_bids_eeg(root, subjects=["01"]).to_dict()
     assert report["ready"]
     first = report["recordings"][0]
     assert first["coordsystem"]["EEGCoordinateUnits"] == "mm"
@@ -745,7 +802,7 @@ def test_scans_are_scoped_to_the_recording_session(sidecars):
         "2020-02-01T12:00:00\n",
         encoding="utf-8",
     )
-    report = inspect_bids_eeg(root, subjects=["01"])
+    report = inspect_bids_eeg(root, subjects=["01"]).to_dict()
     assert report["ready"]
     first = report["recordings"][0]
     assert first["scan"]["row"]["acq_time"] == "2020-02-01T12:00:00"
@@ -764,7 +821,7 @@ def test_readme_preserves_line_endings_and_metadata_is_parsed_once(bids, monkeyp
         return original(path)
 
     monkeypatch.setattr(adapter, "_table", watched)
-    report = inspect_bids_eeg(root)
+    report = inspect_bids_eeg(root).to_dict()
     assert report["ready"]
     assert report["dataset"]["readme"] == "First line\r\nSecond line\r\n"
     assert calls.count("participants.tsv") == 1
@@ -773,11 +830,13 @@ def test_readme_preserves_line_endings_and_metadata_is_parsed_once(bids, monkeyp
 def test_existing_version_one_source_descriptor_still_opens(bids):
     """The new report format does not change the existing source-snapshot reader."""
     root, _ = bids
-    descriptor = inspect_bids_eeg(root, subjects=["01"])["recordings"][0]
+    descriptor = inspect_bids_eeg(root, subjects=["01"]).to_dict()["recordings"][0]
     for key in ("electrodes", "coordsystem", "scan", "sidecar_paths"):
         descriptor.pop(key)
     assert descriptor["bids_source"]["version"] == 1
-    with open_bids_eeg_recording(root, json.loads(json.dumps(descriptor))) as raw:
+    with adapter._open_bids_eeg_recording(
+        root, json.loads(json.dumps(descriptor))
+    ) as raw:
         assert raw.n_times == descriptor["n_samples"]
         assert not raw.preload
 
@@ -796,7 +855,7 @@ def test_source_events_preserve_valid_context_before_case_selection(
     root, paths = bids
     events = paths[0].with_name(paths[0].name.replace("_eeg.bdf", "_events.tsv"))
     events.write_text(f"onset\tduration\ttrial_type\n{onset}\t0\tcontext\n1\t1\tleft\n")
-    report = inspect_bids_eeg(root, subjects=["01"])
+    report = inspect_bids_eeg(root, subjects=["01"]).to_dict()
     assert report["ready"]
     assert report["events"][0]["onset"] == onset
     assert report["events"][0]["bids_onset_sample"] == sample
@@ -821,12 +880,12 @@ def test_eeg_json_snapshot_stays_bound_to_the_values_returned_by_its_reader(
         return parsed, origins
 
     monkeypatch.setattr(adapter, "_read_eeg_json", read_then_change)
-    report = inspect_bids_eeg(root, subjects=["01"])
+    report = inspect_bids_eeg(root, subjects=["01"]).to_dict()
     if report["ready"]:
         descriptor = report["recordings"][0]
         assert "EEGReference" not in descriptor["eeg_metadata"]
         with pytest.raises(ValueError, match="Inspected source changed"):
-            open_bids_eeg_recording(root, descriptor)
+            adapter._open_bids_eeg_recording(root, descriptor)
     else:
         assert "changed" in report["issues"][-1]["message"].lower()
 
@@ -870,7 +929,7 @@ def test_inherited_event_dictionary_is_detached_and_in_source_snapshot(bids):
     )
     local = paths[0].with_name(paths[0].name.replace("_eeg.bdf", "_events.json"))
     local.write_text('{"trial_type":{"Description":"Local task"}}', encoding="utf-8")
-    report = inspect_bids_eeg(root, subjects=["01"])
+    report = inspect_bids_eeg(root, subjects=["01"]).to_dict()
     info = EEGDatasetInfo(json.loads(json.dumps(report)))
     recording = info.recordings[0]
     assert recording.events_json == {
@@ -891,4 +950,4 @@ def test_inherited_event_dictionary_is_detached_and_in_source_snapshot(bids):
     with pytest.raises(
         ValueError, match="Inspected source changed: task-imagery_events.json"
     ):
-        open_bids_eeg_recording(root, metadata)
+        adapter._open_bids_eeg_recording(root, metadata)

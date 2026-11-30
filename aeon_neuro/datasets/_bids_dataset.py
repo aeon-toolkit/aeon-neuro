@@ -2,12 +2,22 @@
 
 import numpy as np
 
-from aeon_neuro.datasets._bids_input import inspect_bids_eeg, open_bids_eeg_recording
+from aeon_neuro.datasets._bids_input import _open_bids_eeg_recording, inspect_bids_eeg
+from aeon_neuro.datasets._bids_report import BIDSInspectionReport
+from aeon_neuro.datasets._bids_signal import _storage_roots
 from aeon_neuro.datasets._dataset_info import EEGDatasetInfo
 
 
 def load_bids_dataset(
-    root, *, subjects=None, sessions=None, tasks=None, acqs=None, runs=None
+    root,
+    *,
+    subjects=None,
+    sessions=None,
+    tasks=None,
+    acqs=None,
+    runs=None,
+    report=None,
+    external_roots=(),
 ):
     """Load EEG samples and metadata from a local BIDS dataset.
 
@@ -18,6 +28,12 @@ def load_bids_dataset(
     subjects, sessions, tasks, acqs, runs : str, list of str or None, default=None
         BIDS entity values without prefixes. None selects all values for that
         entity. Every requested value must match within the combined selection.
+    report : BIDSInspectionReport or None, default=None
+        Load this reviewed selection without discovering recordings again.
+        Entity filters must be omitted when supplying a report.
+    external_roots : sequence of (str or path-like), default=()
+        Existing directories where source symlinks may resolve. Supply these
+        again when loading saved reports that use external storage.
 
     Returns
     -------
@@ -43,19 +59,29 @@ def load_bids_dataset(
     This function reads complete recordings into memory and closes each source
     file. Use ``inspect_bids_eeg`` to preview metadata before loading samples.
     """
-    info = EEGDatasetInfo(
-        inspect_bids_eeg(
+    external_roots = _storage_roots(external_roots)
+    if report is None:
+        report = inspect_bids_eeg(
             root,
             subjects=subjects,
             sessions=sessions,
             tasks=tasks,
             acqs=acqs,
             runs=runs,
+            external_roots=external_roots,
         )
-    )
+    elif not isinstance(report, BIDSInspectionReport):
+        raise ValueError("report must be a BIDSInspectionReport")
+    elif any(value is not None for value in (subjects, sessions, tasks, acqs, runs)):
+        raise ValueError("Supply an inspection report or entity filters, not both")
+    info = EEGDatasetInfo(report.to_dict())
+    if not info.source_ids or any(issue.severity == "error" for issue in report.issues):
+        raise ValueError("The inspection report must contain a ready selection")
     recordings = []
     for descriptor in info.metadata:
-        with open_bids_eeg_recording(root, descriptor) as raw:
+        with _open_bids_eeg_recording(
+            root, descriptor, external_roots=external_roots
+        ) as raw:
             recordings.append(raw.get_data())
     info.validate_layout(recordings)
     reference = info.recordings[0]
