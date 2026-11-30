@@ -106,6 +106,9 @@ sampling rate. It preserves channel order, converts calibrated voltage channels
 to volts, and represents numeric trigger codes as zero-duration MNE
 annotations at their recorded sample positions. Channel types default to EEG.
 Use the acquisition protocol to assign types such as SEEG or ECoG when needed.
+Known percent and dimensionless channels and out-of-range trigger entries
+are omitted with warnings. Files with unknown unit codes or no voltage
+channels raise an error.
 
 Subject names, recording dates, notes and the Event A/B tables stay in the
 source file. Multi-segment, partial and mixed-rate recordings raise an error.
@@ -114,6 +117,12 @@ Supply an `event_id` mapping such as `{"21": 21, "7": 7}` for all annotations to
 keep the source numbers in the BIDS `value` column.
 Compare a representative export with the source viewer before using new TRC
 variants. [Neo Micromed reader](https://neo.readthedocs.io/en/0.14.6/rawiolist.html#neo.rawio.MicromedRawIO)
+
+To test intake against Neo's public TRC fixture with the optional reader installed:
+
+```sh
+AEON_NEURO_DOWNLOAD_TESTS=1 python -m pytest aeon_neuro/utils/tests/test_micromed.py
+```
 
 ## Existing BIDS input
 

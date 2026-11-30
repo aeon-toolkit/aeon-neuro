@@ -2,12 +2,14 @@
 
 import os
 import struct
+import warnings
 
 import mne
 import numpy as np
 
 _TRIGGER = np.dtype([("sample", "<u4"), ("code", "<u2")])
 _VOLTS_PER_UNIT = {-1: 1e-9, 0: 1e-6, 1: 1e-3, 2: 1.0}
+_AUXILIARY_UNITS = {100, 101, 102}  # Percent and dimensionless codes.
 _HEADER_SIZE = 176 + 15 * 16
 
 
@@ -52,19 +54,25 @@ def _trc_layout(path):
             raise ValueError("Incomplete Micromed TRC channel order.")
         stream.seek(order_start)
         order = np.fromfile(stream, dtype="<u2", count=n_channels)
-        scales = []
-        for index in order:
+        picks, scales = [], []
+        for position, index in enumerate(order):
             electrode = int(index) * 128
             if electrode + 128 > channel_size:
                 raise ValueError(
                     "Micromed TRC channel order references a missing electrode."
                 )
-            # Neo assumes microvolts for unknown codes. Check the source code first.
+            # Neo assumes microvolts for unknown codes. Only omit known auxiliaries.
             stream.seek(channel_start + electrode + 34)
             (unit,) = struct.unpack("<h", stream.read(2))
+            if unit in _AUXILIARY_UNITS:
+                continue
             if unit not in _VOLTS_PER_UNIT:
                 raise ValueError("Micromed TRC channels must declare voltage units.")
+            picks.append(position)
             scales.append(_VOLTS_PER_UNIT[unit])
+        if not picks:
+            raise ValueError("Micromed TRC requires at least one voltage channel.")
+        omitted_channels = n_channels - len(picks)
 
         # Read trigger positions on the stored sample grid. Neo drops every
         # sample-zero entry, including real codes next to zeroed padding rows.
@@ -76,9 +84,22 @@ def _trc_layout(path):
             stream, dtype=_TRIGGER, count=trigger_size // _TRIGGER.itemsize
         )
         triggers = triggers[(triggers["sample"] != 0) | (triggers["code"] != 0)]
-        if np.any(triggers["sample"] >= n_samples):
-            raise ValueError("A Micromed TRC trigger lies outside the recording.")
-    return n_samples, np.asarray(scales), triggers
+        in_range = triggers["sample"] < n_samples
+        omitted_triggers = np.count_nonzero(~in_range)
+
+    if omitted_channels:
+        warnings.warn(
+            "Ignoring Micromed TRC auxiliary channels with non-voltage units "
+            f"({omitted_channels} removed).",
+            stacklevel=4,
+        )
+    if omitted_triggers:
+        warnings.warn(
+            "Ignoring Micromed TRC trigger entries outside the recording "
+            f"({omitted_triggers} removed).",
+            stacklevel=4,
+        )
+    return n_samples, np.asarray(picks), np.asarray(scales), triggers[in_range]
 
 
 def _read_micromed(path, *, preload=False, verbose=None):
@@ -97,7 +118,7 @@ def _read_micromed(path, *, preload=False, verbose=None):
             "Micromed TRC requires Neo. Install 'aeon-neuro[eeg_io]'."
         ) from error
 
-    n_samples, scales, triggers = _trc_layout(path)
+    n_samples, picks, scales, triggers = _trc_layout(path)
     reader = MicromedRawIO(filename=str(path))
     try:
         reader.parse_header()
@@ -118,7 +139,7 @@ def _read_micromed(path, *, preload=False, verbose=None):
         # The released Neo reader can skip samples before the first segment.
         raise ValueError("Micromed TRC requires one continuous, complete segment.")
     sfreq = reader.get_signal_sampling_rate(stream_index=0)
-    channels = reader.header["signal_channels"]
+    channels = reader.header["signal_channels"][picks]
     names = [name.strip() for name in channels["name"]]
     if not np.isfinite(sfreq) or sfreq <= 0:
         raise ValueError("Micromed TRC requires a positive sampling rate.")
@@ -133,10 +154,10 @@ def _read_micromed(path, *, preload=False, verbose=None):
     for start in range(0, n_samples, chunk_size):
         stop = min(start + chunk_size, n_samples)
         codes = reader.get_analogsignal_chunk(
-            i_start=start, i_stop=stop, stream_index=0
+            i_start=start, i_stop=stop, stream_index=0, channel_indexes=picks
         )
         values = reader.rescale_signal_raw_to_float(
-            codes, dtype="float64", stream_index=0
+            codes, dtype="float64", stream_index=0, channel_indexes=picks
         )
         np.multiply(values.T, scales[:, None], out=data[:, start:stop])
 

@@ -1,7 +1,9 @@
 """Exercise Micromed intake through the native reader and a generated TRC."""
 
 import builtins
+import os
 import struct
+from urllib.request import urlopen
 
 import mne
 import numpy as np
@@ -14,6 +16,10 @@ _ELECTRODES = 640
 _SEGMENTS = 944
 _TRIGGERS = 1000
 _DATA = 1056
+_NEO_TRC_URL = (
+    "https://web.gin.g-node.org/NeuralEnsemble/ephy_testing_data/"
+    "raw/master/micromed/File_micromed_1.TRC"
+)
 
 
 @pytest.fixture
@@ -102,6 +108,45 @@ def test_trc_uses_declared_voltage_unit(trc, unit, scale):
 
 
 @pytest.mark.parametrize(
+    "electrode, unit, name, scale",
+    [(0, 100, "C4", 1e-3), (1, 101, "C3", 4e-6), (0, 102, "C4", 1e-3)],
+)
+def test_trc_ignores_known_auxiliary_units(trc, electrode, unit, name, scale):
+    """Omit non-voltage channels without shifting the retained signal."""
+    with trc.open("r+b") as stream:
+        stream.seek(_ELECTRODES + 128 * electrode + 34)
+        stream.write(struct.pack("<h", unit))
+    with pytest.warns(UserWarning, match="auxiliary channels.*1 removed"):
+        raw = load_eeg_to_mne(trc, verbose=False)
+    assert raw.ch_names == [name]
+    np.testing.assert_allclose(raw.get_data()[0], scale * np.arange(8))
+
+
+def test_trc_requires_a_voltage_channel(trc):
+    """Reject a recording consisting entirely of auxiliary channels."""
+    with trc.open("r+b") as stream:
+        for electrode in range(2):
+            stream.seek(_ELECTRODES + 128 * electrode + 34)
+            stream.write(struct.pack("<h", 100))
+    with pytest.raises(ValueError, match="at least one voltage channel"):
+        load_eeg_to_mne(trc, verbose=False)
+
+
+@pytest.mark.parametrize("sample, code", [(8, 33), (0xFFFFFFFF, 0xFFFF)])
+def test_trc_ignores_out_of_range_trigger(trc, sample, code):
+    """Ignore an out-of-range entry and preserve valid edge triggers."""
+    with trc.open("r+b") as stream:
+        stream.seek(_TRIGGERS + 3 * 6)
+        stream.write(struct.pack("<IH", sample, code))
+    with pytest.warns(UserWarning, match="outside the recording.*1 removed"):
+        raw = load_eeg_to_mne(trc, verbose=False)
+    assert raw.annotations.description.tolist() == ["21", "7", "0"]
+    np.testing.assert_array_equal(
+        mne.events_from_annotations(raw, verbose=False)[0][:, 0], [0, 3, 7]
+    )
+
+
+@pytest.mark.parametrize(
     "offset, layout, values, message",
     [
         (175, "<B", (5,), "type-4"),
@@ -109,7 +154,6 @@ def test_trc_uses_declared_voltage_unit(trc, unit, scale):
         (_ELECTRODES + 44, "<H", (2,), "sampling rates"),
         (_SEGMENTS, "<II", (9, 2), "continuous, complete segment"),
         (_SEGMENTS, "<IIII", (1, 0, 9, 4), "continuous, complete segment"),
-        (_TRIGGERS, "<IH", (8, 21), "outside the recording"),
     ],
 )
 def test_read_trc_rejects_unsupported_layout(trc, offset, layout, values, message):
@@ -154,3 +198,38 @@ def test_trc_missing_neo_explains_extra(tmp_path, monkeypatch):
     monkeypatch.setattr(builtins, "__import__", without_neo)
     with pytest.raises(ImportError, match=r"aeon-neuro\[eeg_io\]"):
         load_eeg_to_mne(tmp_path / "recording.trc")
+
+
+@pytest.mark.skipif(
+    not os.environ.get("AEON_NEURO_DOWNLOAD_TESTS"),
+    reason="Requires Neo fixture access. Set AEON_NEURO_DOWNLOAD_TESTS=1 to run.",
+)
+def test_read_public_neo_trc(tmp_path):
+    """Match Neo's calibrated signals and retain the four in-range triggers."""
+    pytest.importorskip("neo")
+    from neo.rawio import MicromedRawIO
+
+    path = tmp_path / "File_micromed_1.TRC"
+    with urlopen(_NEO_TRC_URL, timeout=30) as response:
+        path.write_bytes(response.read())
+
+    reader = MicromedRawIO(filename=str(path))
+    reader.parse_header()
+    volts = (
+        reader.rescale_signal_raw_to_float(
+            reader.get_analogsignal_chunk(stream_index=0),
+            dtype="float64",
+            stream_index=0,
+        ).T
+        * 1e-6
+    )  # All channels in this fixture are in microvolts.
+
+    with pytest.warns(UserWarning, match="outside the recording.*8188 removed"):
+        raw = load_eeg_to_mne(path, verbose=False)
+    assert raw.info["sfreq"] == 256
+    assert raw.get_data().shape == (64, 1000)
+    np.testing.assert_allclose(raw.get_data(), volts, rtol=1e-12, atol=0)
+    assert raw.annotations.description.tolist() == ["1", "1", "1", "1"]
+    np.testing.assert_array_equal(
+        mne.events_from_annotations(raw, verbose=False)[0][:, 0], [52, 289, 519, 979]
+    )

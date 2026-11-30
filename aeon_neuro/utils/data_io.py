@@ -110,7 +110,9 @@ def load_eeg_to_mne(path, *, preload=False, **reader_kwargs):
 
     Micromed TRC requires optional Neo and supports one complete type-4
     segment with a common sampling rate and calibrated voltage channels.
+    Known percent and dimensionless channels are omitted with a warning.
     Numeric triggers become annotations on the original sample grid.
+    Out-of-range trigger entries are omitted with a warning.
     Channels are labelled EEG for MNE. Assign specific channel types from
     the acquisition protocol where needed.
     """
