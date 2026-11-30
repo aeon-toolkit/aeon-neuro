@@ -186,24 +186,24 @@ class SPDLearnClassifier(_BaseBraindecodeClassifier):
             kwargs["sfreq"] = self.sfreq_
         return model_class(**kwargs, **params)
 
-    def __setstate__(self, state):
-        """Rebuild the network from its pickled weights.
+    def __getstate__(self):
+        """Pickle the network as its weights.
 
-        SPD Learn's batch norm creates ``running_var`` as a scalar but stores it
-        with shape (1, 1) after training, so it is reshaped to the scalar a new
-        network expects.
+        SPD Learn's ``SPDBatchNormMeanVar`` creates ``running_var`` as a scalar
+        but stores it with shape (1, 1) after training, so it is saved as the
+        scalar a newly built network expects.
         """
-        network_state = state.get("_network_state")
-        if network_state is not None:
-            state["_network_state"] = {
-                key: (
-                    value.reshape(())
-                    if key.endswith("running_var") and value.numel() == 1
-                    else value
-                )
-                for key, value in network_state.items()
-            }
-        super().__setstate__(state)
+        state = super().__getstate__()
+        network = getattr(self, "network_", None)
+        if network is not None:
+            from spd_learn.modules import SPDBatchNormMeanVar
+
+            weights = state["_network_state"]
+            for name, module in network.named_modules():
+                if isinstance(module, SPDBatchNormMeanVar):
+                    key = f"{name}.running_var" if name else "running_var"
+                    weights[key] = weights[key].reshape(())
+        return state
 
     @classmethod
     def _get_test_params(cls, parameter_set="default"):

@@ -218,6 +218,7 @@ class TSMNetClassifier(SPDLearnClassifier):
         self.validation_size = validation_size
 
         super().__init__(
+            model="TSMNet",
             batch_size=batch_size,
             n_epochs=n_epochs,
             lr=lr,
