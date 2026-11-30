@@ -1,5 +1,9 @@
 # Examples
 
+`bids_inspection.ipynb` shows how to check an existing BIDS selection, find
+published event values and map them to classification labels. It builds four
+cases from a generated dataset so the notebook can run offline.
+
 `classification.ipynb` generates BrainVision recordings, converts them to BIDS,
 aligns explicitly mapped channel names/orders and constructs labelled windows.
 An aeon distance baseline and CSP+LDA use the same participant-held-out split.
@@ -11,6 +15,8 @@ From a source checkout, install the notebook and development dependencies:
 
 ```bash
 python -m pip install -e '.[binder,dev]'
+jupyter nbconvert --to notebook --execute examples/bids_inspection.ipynb \
+    --output bids-inspection-executed.ipynb --output-dir /tmp
 jupyter nbconvert --to notebook --execute examples/classification.ipynb \
     --output classification-executed.ipynb --output-dir /tmp
 ```
