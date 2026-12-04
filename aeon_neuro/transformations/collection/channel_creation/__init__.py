@@ -1,6 +1,7 @@
 """Channel creation algorithms."""
 
 __all__ = [
+    "BandPowerSeries",
     "CommonSpatialPatterns",
     "RiemannianSpatialFilter",
     "TRCommonSpatialPatterns",
@@ -9,6 +10,9 @@ __all__ = [
     "XDAWN",
 ]
 
+from aeon_neuro.transformations.collection.channel_creation._band_power import (
+    BandPowerSeries,
+)
 from aeon_neuro.transformations.collection.channel_creation._csp import (
     CommonSpatialPatterns,
 )
