@@ -2,6 +2,11 @@
 
 __maintainer__ = ["TonyBagnall"]
 __all__ = [
+    "inspect_bids_eeg",
+    "BIDSInspectionReport",
+    "BIDSInspectionIssue",
+    "BIDSEventTable",
+    "load_bids_dataset",
     "EEGDatasetInfo",
     "RecordingInfo",
     "load_kdd_example",
@@ -19,7 +24,14 @@ __all__ = [
     "validate_classification_split",
 ]
 
+from aeon_neuro.datasets._bids_dataset import load_bids_dataset
+from aeon_neuro.datasets._bids_input import inspect_bids_eeg
 from aeon_neuro.datasets._bids_prepare import BIDSPreparationError
+from aeon_neuro.datasets._bids_report import (
+    BIDSEventTable,
+    BIDSInspectionIssue,
+    BIDSInspectionReport,
+)
 from aeon_neuro.datasets._classification import (
     ClassificationDataset,
     build_classification_dataset,
