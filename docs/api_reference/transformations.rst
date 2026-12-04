@@ -78,6 +78,7 @@ Channel creation
     :toctree: auto_generated/
     :template: class.rst
 
+    BandPowerSeries
     CommonSpatialPatterns
     RiemannianSpatialFilter
     TRCommonSpatialPatterns
