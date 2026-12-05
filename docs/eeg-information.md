@@ -129,10 +129,12 @@ Measured source electrodes are not silently converted to model geometry.
 
 ## BIDS sources and case construction
 
-`inspect_bids_eeg` reads supported local EDF/BDF headers and sidecars without
-reading signal samples. `load_bids_dataset` returns complete recordings and
-aligned information through an explicit verified opener. The loader is separate
-from the metadata container and closes all owned handles on success or failure.
+`inspect_bids_eeg` reads local EDF, BDF, BrainVision and EEGLAB headers and
+sidecars for continuous recordings and returns a `BIDSInspectionReport`.
+Some embedded SET files load samples during inspection, depending on the MNE
+reader. `load_bids_dataset` accepts entity filters or the reviewed report and
+returns complete recordings and aligned information. It closes its recording
+handles on success or failure.
 Original events, channels, participants, acquisition fields and source geometry
 remain available. Decoded EEG samples use volts; source sidecar units retain
 their original meaning.
@@ -143,7 +145,6 @@ channel choices and intervals remain explicit. No authored problem schema is
 required. See the [source guide](bids-problem-input.md) and
 [loading guide](bids-dataset-info.md) for conflicts, snapshot limits and examples.
 
-
 The source-record dataclass also retains `sidecar_paths`, a mapping from sidecar
 roles to source paths or explicit absence. An absent `channels` entry does not
 hide supplied channel rows; an explicit `channels: None` records unavailability.
@@ -153,8 +154,8 @@ hide supplied channel rows; an explicit `channels: None` records unavailability.
 `info.process(X, operation, **parameters)` returns detached arrays and updated
 information together. It supports ordered channel selection, explicit scaling,
 exact-grid crop, polyphase resampling, band-pass filtering and referencing.
-Failures leave arrays and metadata unchanged. No operation fits a learned
-transform; learned preprocessing still belongs inside training folds.
+Failures leave arrays and metadata unchanged. Fit learned preprocessing inside
+training folds, using a separate transformer.
 Operations update named layout fields and serialize the performed facts, including
 reference or temporal-context fields omitted from a restored input. Original
 source descriptors remain separate throughout the operation chain.
@@ -172,12 +173,11 @@ resampling conservatively retain the complete contributing input row as source
 support. Pointwise operations permit exact derived intervals. The ordinary
 split validator checks known original-source support across partitions.
 
-Resampling uses SciPy resample_poly with the exact decimal rate ratio, reflected
-boundaries and ceil(input_count * target_rate / input_rate) output samples. The
+Resampling uses SciPy's `resample_poly` with the exact decimal rate ratio, reflected
+boundaries and `ceil(input_count * target_rate / input_rate)` output samples. The
 sample grid does not change to fit the rounded count. Reduced numerator and
 denominator above 100,000 raise before filter allocation. Source stats and
 metadata history do not authenticate arbitrary external array edits.
-
 
 ## Dictionary structure
 

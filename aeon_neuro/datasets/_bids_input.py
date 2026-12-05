@@ -6,22 +6,24 @@ import json
 import re
 import warnings
 from copy import deepcopy
+from functools import partial
 from pathlib import Path, PurePosixPath
 
 import numpy as np
 from mne_bids import get_bids_path_from_fname
 
+from aeon_neuro.datasets._bids_report import BIDSInspectionReport
 from aeon_neuro.datasets._bids_selection import _find_bids_paths
+from aeon_neuro.datasets._bids_signal import (
+    _EEG_EXTENSIONS,
+    _path,
+    _recording_files,
+    _storage_roots,
+)
+from aeon_neuro.datasets._bids_timing import _event_timing, _normalized_event_sample
 from aeon_neuro.datasets._info_view import _event_onset, _event_sample
 from aeon_neuro.utils._bids_json import _read_bids_json, _read_eeg_json
 from aeon_neuro.utils.data_io import load_eeg_to_mne
-
-
-def _path(root, name):
-    path = root / name
-    if not path.resolve().is_relative_to(root):
-        raise ValueError(f"Source must remain inside the BIDS root: {name}")
-    return path
 
 
 def _hash(path):
@@ -65,9 +67,9 @@ def _json_object(path):
     return value
 
 
-def _metadata(root, path, files, reader):
+def _metadata(root, path, reader, *, files, external_roots):
     name = path.relative_to(root).as_posix()
-    path = _path(root, name)
+    path = _path(root, name, external_roots)
     before = _snapshot(path, metadata=True)
     value = reader(path)
     # Bind the returned values to the same bytes as the saved snapshot. These
@@ -78,7 +80,7 @@ def _metadata(root, path, files, reader):
     return value
 
 
-def _dataset_info(root, paths, issues):
+def _dataset_info(root, paths, issues, external_roots):
     files = {}
     result = dict(
         description=None,
@@ -114,7 +116,9 @@ def _dataset_info(root, paths, issues):
             reader = _table
         elif key == "readme":
             reader = _text
-        value = _metadata(root, path, files, reader)
+        value = _metadata(
+            root, path, reader, files=files, external_roots=external_roots
+        )
         if key == "participants":
             columns, rows = value
             if "participant_id" not in columns:
@@ -150,6 +154,25 @@ def _header(raw):
     }
 
 
+def _check_reader(raw, entry, recording_files):
+    data = next(path for path, metadata in recording_files.items() if not metadata)
+    if entry.suffix in (".vhdr", ".set") and (
+        len(raw.filenames) != 1
+        or raw.filenames[0] is None
+        or Path(raw.filenames[0]).resolve() != data.resolve()
+    ):
+        raise ValueError("The reader opened a different signal file")
+    # Some MNE versions and older SET layouts load embedded samples in order
+    # to read the header. The external-signal layouts should remain lazy.
+    if raw.preload and not (entry.suffix == ".set" and entry == data):
+        raise ValueError("Source reader unexpectedly preloaded the recording")
+    if (
+        data.suffix == ".fdt"
+        and data.stat().st_size != 4 * len(raw.ch_names) * raw.n_times
+    ):
+        raise ValueError("EEGLAB FDT size disagrees with the channel and sample counts")
+
+
 def _sidecar(root, bids_path, suffix, extension=".tsv"):
     # MNE-BIDS uses the same error mode for absent and ambiguous sidecars.
     # Establish absence first, then retain its strict best-match resolution.
@@ -179,7 +202,7 @@ def _sidecar(root, bids_path, suffix, extension=".tsv"):
         directory = directory.parent
 
 
-def _recording_sidecars(root, bids_path, descriptor, files, issues):
+def _recording_sidecars(root, bids_path, descriptor, read_metadata, issues):
     recording_id = descriptor["recording_id"]
     descriptor.update(electrodes=None, coordsystem=None, scan=None)
     paths = descriptor["sidecar_paths"]
@@ -227,9 +250,9 @@ def _recording_sidecars(root, bids_path, descriptor, files, issues):
             continue
         paths[suffix] = path.relative_to(root).as_posix()
         if suffix == "coordsystem":
-            descriptor["coordsystem"] = _metadata(root, path, files, _json_object)
+            descriptor["coordsystem"] = read_metadata(path, _json_object)
             continue
-        columns, rows = _metadata(root, path, files, _table)
+        columns, rows = read_metadata(path, _table)
         if suffix == "electrodes":
             if not {"name", "x", "y", "z"} <= set(columns):
                 raise ValueError("Electrode table needs name, x, y and z columns")
@@ -269,17 +292,22 @@ def _recording_sidecars(root, bids_path, descriptor, files, issues):
         )
 
 
-def _events(rows, recording_id, sfreq, n_samples, issues):
+def _events(rows, recording_id, sfreq, n_samples, issues, event_timing):
     events = []
     unknown, off_grid, outside = 0, 0, 0
+    reserved_names = {
+        "recording_id",
+        "bids_event_id",
+        "bids_event_row",
+        "bids_onset_sample",
+    }
+    columns = ("sample", "onset_sample")
+    if event_timing is not None:
+        reserved_names.add("bids_event_sample")
+        columns = ("onset_sample",)
     for index, original in enumerate(rows):
         row = dict(original)
-        reserved = {
-            "recording_id",
-            "bids_event_id",
-            "bids_event_row",
-            "bids_onset_sample",
-        } & row.keys()
+        reserved = reserved_names & row.keys()
         if reserved:
             raise ValueError(
                 f"Event columns shadow adapter identities: {sorted(reserved)}"
@@ -290,21 +318,29 @@ def _events(rows, recording_id, sfreq, n_samples, issues):
             duration = row["duration"]
             length = None if duration == "n/a" else float(duration)
             valid = length is None or (np.isfinite(length) and length >= 0)
+            normalized = None
+            if event_timing is not None:
+                normalized = _normalized_event_sample(row, sfreq, event_timing)
+                row["bids_event_sample"] = normalized
+            expected = sample if normalized is None else normalized
             declared = []
-            for column in ("sample", "onset_sample"):
+            for column in columns:
                 if row.get(column, "n/a") != "n/a":
                     position = float(row[column])
                     valid = valid and np.isfinite(position) and position.is_integer()
                     declared.append(position)
-                    if sample is not None:
-                        valid = valid and position == sample
+                    if expected is not None and position != expected:
+                        raise ValueError(
+                            f"{column}={row[column]} disagrees with "
+                            f"resolved sample {expected}"
+                        )
             if declared:
                 valid = valid and all(value == declared[0] for value in declared)
             if not valid:
                 raise ValueError("Inconsistent event timing")
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
             raise ValueError(
-                f"Event row {index} has invalid onset/duration/sample timing"
+                f"Event row {index} has invalid onset/duration/sample timing: {exc}"
             ) from exc
         # Row identities deliberately describe this published table, without
         # pretending to recover original acquisition-trial identities.
@@ -319,6 +355,9 @@ def _events(rows, recording_id, sfreq, n_samples, issues):
             unknown += 1
         else:
             off_grid += sample is None
+        if normalized is not None:
+            outside += not 0 <= normalized < n_samples
+        elif onset is not None:
             outside += not 0 <= onset < n_samples / sfreq
     # BIDS permits pre-recording events and continuous-valued onsets. Retain them
     # for explicit selection; exact epoch extraction remains the case engine's job.
@@ -334,7 +373,7 @@ def _events(rows, recording_id, sfreq, n_samples, issues):
             issues,
             recording_id,
             "event_off_grid",
-            f"{off_grid} event onsets lack exact sample coordinates; "
+            f"{off_grid} published onsets do not fall exactly on the sample grid; "
             "source rows retained",
         )
     if outside:
@@ -342,25 +381,27 @@ def _events(rows, recording_id, sfreq, n_samples, issues):
             issues,
             recording_id,
             "event_outside_recording",
-            f"{outside} event onsets are outside the recording; source rows retained",
+            f"{outside} events are outside the recording; source rows retained",
         )
     return events
 
 
-def _inspect(root, bids_path, issues, dataset):
-    recording_id = bids_path.fpath.relative_to(root).as_posix()
+def _inspect(
+    root, bids_path, issues, dataset, event_table, external_roots, event_timing
+):
+    relative = bids_path.fpath.relative_to(root)
+    recording_id = relative.as_posix()
     if not bids_path.subject:
         raise ValueError("A recording needs an explicit BIDS subject identity")
-    if bids_path.suffix != "eeg" or bids_path.extension not in (".edf", ".bdf"):
-        raise ValueError(
-            "This adapter supports EDF/BDF; companion-file formats "
-            "need a separate adapter"
-        )
-    signal = _path(root, recording_id)
-    initial = _snapshot(signal)
-    files = {**deepcopy(dataset["files"]), recording_id: initial}
+    if bids_path.suffix != "eeg" or bids_path.extension not in _EEG_EXTENSIONS:
+        raise NotImplementedError("Unsupported BIDS EEG filename or encoding")
+    _path(root, relative.parent.as_posix(), external_roots)
+    files = deepcopy(dataset["files"])
+    read_metadata = partial(_metadata, root, files=files, external_roots=external_roots)
     metadata, origins = _read_eeg_json(
-        bids_path, read_json=lambda path: _metadata(root, path, files, _json_object)
+        bids_path,
+        read_json=lambda path: read_metadata(path, _json_object),
+        allow_linked_directory=True,
     )
     descriptor = {
         "recording_id": recording_id,
@@ -397,10 +438,47 @@ def _inspect(root, bids_path, issues, dataset):
                 "participant_missing",
                 "No matching participant row",
             )
+    event_path = _sidecar(root, bids_path, "events")
+    event_rows = []
+    if event_path is not None:
+        columns, event_rows = read_metadata(event_path, _table)
+        # Readers can explore published labels even if the timing or signal
+        # later fails to load. Keep these rows separate from validated events.
+        event_table.update(
+            path=event_path.relative_to(root).as_posix(),
+            columns=columns,
+            rows=event_rows,
+        )
+    else:
+        _issue(
+            issues,
+            recording_id,
+            "events_missing",
+            "No event table; event-epoch problems remain unresolved",
+        )
+    # Resolve the codebook independently of the table. A task-level dictionary
+    # can describe this recording's local events without a matching basename.
+    events_metadata, events_origins = _read_bids_json(
+        bids_path,
+        "events",
+        read_json=lambda path: read_metadata(path, _json_object),
+        allow_linked_directory=True,
+    )
+    if events_origins["sources"]:
+        descriptor.update(
+            events_metadata=events_metadata,
+            events_metadata_origins=events_origins,
+        )
+        event_table.update(metadata=events_metadata, metadata_origins=events_origins)
+    recording_type = metadata.get("RecordingType")
+    if recording_type in ("epoched", "discontinuous"):
+        raise NotImplementedError(
+            f"RecordingType={recording_type} requires a reader for that recording type"
+        )
     channels = _sidecar(root, bids_path, "channels")
     channel_rows = []
     if channels is not None:
-        fields, channel_rows = _metadata(root, channels, files, _table)
+        fields, channel_rows = read_metadata(channels, _table)
         if "name" not in fields:
             raise ValueError("Channel table needs a name column")
         if not channel_rows:
@@ -419,29 +497,6 @@ def _inspect(root, bids_path, issues, dataset):
             "channels_missing",
             "No channel table; use decoded header names and review channel roles",
         )
-    event_path = _sidecar(root, bids_path, "events")
-    event_rows = []
-    if event_path is not None:
-        _, event_rows = _metadata(root, event_path, files, _table)
-    else:
-        _issue(
-            issues,
-            recording_id,
-            "events_missing",
-            "No event table; event-epoch problems remain unresolved",
-        )
-    # Resolve the codebook independently of the table. A task-level dictionary
-    # can describe this recording's local events without a matching basename.
-    events_metadata, events_origins = _read_bids_json(
-        bids_path,
-        "events",
-        read_json=lambda path: _metadata(root, path, files, _json_object),
-    )
-    if events_origins["sources"]:
-        descriptor.update(
-            events_metadata=events_metadata,
-            events_metadata_origins=events_origins,
-        )
     descriptor["sidecar_paths"].update(
         channels=(
             channels.relative_to(root).as_posix() if channels is not None else None
@@ -450,10 +505,19 @@ def _inspect(root, bids_path, issues, dataset):
             event_path.relative_to(root).as_posix() if event_path is not None else None
         ),
     )
-    _recording_sidecars(root, bids_path, descriptor, files, issues)
+    _recording_sidecars(root, bids_path, descriptor, read_metadata, issues)
+    signal = _path(root, recording_id, external_roots)
+    initial = _snapshot(signal)
+    recording_files = _recording_files(root, signal, external_roots)
+    for path, metadata_only in recording_files.items():
+        name = path.relative_to(root).as_posix()
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing recording file: {name}")
+        files[name] = _snapshot(path, metadata=metadata_only)
+    if any(files[recording_id][key] != value for key, value in initial.items()):
+        raise ValueError("Source changed during header inspection")
     with load_eeg_to_mne(signal, preload=False, verbose=False) as raw:
-        if raw.preload:
-            raise ValueError("Source reader unexpectedly preloaded the recording")
+        _check_reader(raw, signal, recording_files)
         descriptor.update(_header(raw))
         rate = metadata.get("SamplingFrequency")
         if rate is None:
@@ -474,7 +538,12 @@ def _inspect(root, bids_path, issues, dataset):
             raise ValueError("Channel table order/names disagree with decoded header")
         descriptor["channel_metadata"] = channel_rows
         events = _events(
-            event_rows, recording_id, raw.info["sfreq"], raw.n_times, issues
+            event_rows,
+            recording_id,
+            raw.info["sfreq"],
+            raw.n_times,
+            issues,
+            event_timing,
         )
         if any(
             row["onset"] != "n/a"
@@ -491,9 +560,14 @@ def _inspect(root, bids_path, issues, dataset):
                 "rows retained for explicit interval review",
             )
         duration = metadata.get("RecordingDuration")
-        if (
-            isinstance(duration, (int, float))
-            and duration != raw.n_times / raw.info["sfreq"]
+        # MNE-BIDS writes the last sample's time, one sample period short of
+        # the full duration. Compute both bounds directly to avoid subtraction
+        # error at exactly one sample.
+        sfreq = raw.info["sfreq"]
+        min_duration = (raw.n_times - 1) / sfreq
+        max_duration = (raw.n_times + 1) / sfreq
+        if isinstance(duration, (int, float)) and not (
+            min_duration <= duration <= max_duration
         ):
             _issue(
                 issues,
@@ -502,8 +576,10 @@ def _inspect(root, bids_path, issues, dataset):
                 "Published duration differs from decoded sample count/rate; "
                 "original value retained",
             )
-    if _snapshot(signal) != initial:
-        raise ValueError("Source changed during header inspection")
+    for path, metadata_only in recording_files.items():
+        name = path.relative_to(root).as_posix()
+        if _snapshot(path, metadata=metadata_only) != files[name]:
+            raise ValueError(f"Recording file changed during inspection: {name}")
     descriptor["bids_source"] = {"version": 1, "files": files}
     _issue(
         issues,
@@ -529,50 +605,65 @@ def _inspect(root, bids_path, issues, dataset):
 
 
 def inspect_bids_eeg(
-    root, *, subjects=None, sessions=None, tasks=None, acqs=None, runs=None
+    root,
+    *,
+    subjects=None,
+    sessions=None,
+    tasks=None,
+    acqs=None,
+    runs=None,
+    external_roots=(),
+    event_timing=None,
 ):
-    """Inspect local BIDS EEG headers and tables for explicit problem planning.
+    """Read headers and metadata for EEG recordings in a local BIDS dataset.
 
     Parameters
     ----------
-    root : path-like
-        Existing local BIDS root. No downloads or complete signal hashes occur.
+    root : str or path-like
+        Path to an existing BIDS dataset directory.
     subjects, sessions, tasks, acqs, runs : str, list of str or None, default=None
-        MNE-BIDS entity selections, without entity prefixes. None selects all.
-        EDF/BDF are supported; discovered BrainVision/EEGLAB sources are reported
-        as unsupported rather than silently omitted.
+        BIDS entity values without prefixes. None selects all values for that
+        entity. Every requested value must match within the combined selection.
+    external_roots : sequence of (str or path-like), default=()
+        Existing directories where source symlinks may resolve. By default,
+        files must resolve under the BIDS dataset root.
+    event_timing : dict or None, default=None
+        Optional interpretation of published event samples. Set ``field`` to
+        ``"sample"``, ``index_base`` to 0 or 1, and ``onset_tolerance`` to the
+        maximum difference from the published onset in seconds. Normalized
+        positions are available as ``bids_event_sample``. None uses the
+        default timing checks.
 
     Returns
     -------
-    dict
-        Version-2 inspection report with ready, source_ids, dataset, recordings,
-        events and issues. Dataset facts retain optional description/README,
-        the complete participant table/dictionary and selected participant IDs.
-        Issues have severity, code, recording_id and message.
-        Any blocking error sets recordings/events to None, preventing a silently
-        partial catalogue. Warnings preserve unknown facts and caller decisions.
-        Successful descriptors retain header facts, EEG and events JSON origins,
-        original tables and local file snapshots. Participant attributes use
-        literal flat keys such as participant.group. Events preserve columns
-        and add bids_event_id/bids_event_row, identifying published table rows,
-        plus exact integer bids_onset_sample coordinates where available. Unknown
-        and off-grid onsets retain None; negative/outside onsets remain source context.
-        Recording descriptors retain optional electrodes/coordsystem sidecars,
-        a matching scans row and sidecar paths. TSV values stay strings; geometry
-        values and row order do not alter the decoded channel layout or units.
+    report : BIDSInspectionReport
+        Selected source IDs, dataset facts, recording metadata and diagnostics.
+        Errors set ``ready`` to False. Successfully inspected recordings and
+        their events remain available for review. ``unverified_event_tables``
+        holds readable event sidecars for blocked recordings, keyed by source ID.
+        Use ``to_dict()`` to save the report.
+
+    Raises
+    ------
+    FileNotFoundError
+        If ``root`` is missing or is not a directory.
+    ValueError
+        If an external storage root or event timing declaration is invalid.
 
     Notes
     -----
-    Inspection opens supported native headers, never get_data. The native reader
-    supplies names, sample rate/count, types and FIFF unit codes; sidecars do not
-    rescale/retype samples. Sampling-rate/channel-order conflicts block planning.
-    Missing optional tables are warnings, not invented labels or identities.
-    No targets, quality eligibility, processing or evaluation are inferred.
-    This is source inspection, not full BIDS validation or content certification.
+    Supports continuous EDF, BDF, BrainVision and EEGLAB. The reader for some
+    embedded EEGLAB files may load samples while opening the header. Inspection
+    does not hash signal files. Unsupported layouts, unmatched selections and
+    conflicts between headers and sidecars are reported in ``issues``. Missing
+    optional tables produce warnings.
     """
     root = Path(root).expanduser().resolve()
     if not root.is_dir():
         raise FileNotFoundError(f"BIDS root is not a directory: {root}")
+    external_roots = _storage_roots(external_roots)
+    event_timing = _event_timing(event_timing)
+    timing_state = {} if event_timing is None else {"bids_event_timing": event_timing}
     try:
         paths = _find_bids_paths(
             root,
@@ -581,84 +672,120 @@ def inspect_bids_eeg(
             tasks=tasks,
             acqs=acqs,
             runs=runs,
-            extensions=[".edf", ".bdf", ".vhdr", ".set"],
+            extensions=_EEG_EXTENSIONS,
         )
     except ValueError as exc:
         issues = []
         _issue(issues, None, "selection_failed", exc, "error")
-        return dict(
-            version=2,
-            ready=False,
-            source_ids=[],
-            issues=issues,
-            recordings=None,
-            events=None,
-            dataset=None,
+        return BIDSInspectionReport(
+            dict(
+                version=2,
+                ready=False,
+                source_ids=[],
+                issues=issues,
+                recordings=None,
+                events=None,
+                dataset=None,
+                **timing_state,
+            )
         )
     paths = sorted(paths, key=lambda path: str(path.fpath))
     issues, recordings, events = [], [], []
+    unverified_event_tables = {}
     source_ids = [path.fpath.relative_to(root).as_posix() for path in paths]
     try:
-        dataset = _dataset_info(root, paths, issues)
+        dataset = _dataset_info(root, paths, issues, external_roots)
     except (OSError, ValueError, RuntimeError) as exc:
         _issue(issues, None, "dataset_metadata_failed", exc, "error")
-        return dict(
-            version=2,
-            ready=False,
-            source_ids=source_ids,
-            dataset=None,
-            recordings=None,
-            events=None,
-            issues=issues,
+        return BIDSInspectionReport(
+            dict(
+                version=2,
+                ready=False,
+                source_ids=source_ids,
+                dataset=None,
+                recordings=None,
+                events=None,
+                issues=issues,
+                **timing_state,
+            )
         )
     for path in paths:
         recording_id = path.fpath.relative_to(root).as_posix()
+        event_table = {}
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             try:
-                descriptor, rows = _inspect(root, path, issues, dataset)
+                descriptor, rows = _inspect(
+                    root,
+                    path,
+                    issues,
+                    dataset,
+                    event_table,
+                    external_roots,
+                    event_timing,
+                )
+            except NotImplementedError as exc:
+                _issue(issues, recording_id, "unsupported_recording", exc, "error")
+            except (OSError, ValueError, RuntimeError, TypeError) as exc:
+                _issue(issues, recording_id, "inspection_failed", exc, "error")
+            else:
                 recordings.append(descriptor)
                 events.extend(rows)
-            except (OSError, ValueError, RuntimeError) as exc:
-                _issue(issues, recording_id, "inspection_failed", exc, "error")
+                event_table.clear()
+        if event_table:
+            unverified_event_tables[recording_id] = event_table
         for warning in caught:
             _issue(issues, recording_id, "reader_warning", warning.message)
     ready = not any(issue["severity"] == "error" for issue in issues)
-    return dict(
+    report = dict(
         version=2,
         ready=ready,
         source_ids=source_ids,
         issues=issues,
-        recordings=recordings if ready else None,
-        events=events if ready else None,
+        recordings=recordings or None,
+        events=events if recordings else None,
         dataset=dataset,
+        **timing_state,
     )
+    if unverified_event_tables:
+        report["unverified_event_tables"] = unverified_event_tables
+    return BIDSInspectionReport(report)
 
 
-def open_bids_eeg_recording(root, descriptor):
-    """Verify an inspected local source snapshot and return an owned lazy Raw.
+def _open_bids_eeg_recording(root, descriptor, *, external_roots=()):
+    """Open one previously inspected EEG recording for reading with MNE.
 
     Parameters
     ----------
-    root : path-like
-        Root containing the same inspected local files.
+    root : str or path-like
+        Path to a BIDS dataset directory containing the inspected files.
     descriptor : dict
-        A recording from inspect_bids_eeg. Optional expected_sha256 supplies a
-        trusted primary-signal checksum, verified here by reading all file bytes.
-        Without it, unchanged size/mtime and decoded headers do not certify
-        unchanged content. Metadata snapshots always use complete SHA256 hashes.
+        Portable recording metadata from the inspection report.
+        An optional ``expected_sha256`` gives the entry file checksum as
+        a lowercase hexadecimal string.
+    external_roots : tuple of pathlib.Path, default=()
+        Resolved directories where source symlinks may point.
 
     Returns
     -------
-    mne.io.BaseRaw
-        Newly owned, non-preloaded native recording. The caller must close it;
-        Context-manager use closes the handle on success and failure.
+    raw : mne.io.BaseRaw
+        Recording opened for deferred reading where supported by MNE. Some
+        embedded EEGLAB files load samples on open. Use a ``with`` block or call
+        ``close()`` when finished.
+
+    Raises
+    ------
+    OSError
+        If a source file is missing or cannot be read.
+    ValueError
+        If the saved file information is unsupported, a path resolves outside
+        the BIDS root and allowed storage, or a file fails verification.
 
     Notes
     -----
-    Saved metadata files are pinned; new files do not silently redefine the
-    saved catalogue. Reinspect to adopt changed metadata or source selections.
-    This local adapter neither downloads files nor executes the problem schema.
+    Metadata file hashes, signal file sizes and the decoded header must match
+    the inspection. A full entry file hash is checked when ``expected_sha256``
+    is supplied. Reinspect to use new or changed metadata files.
     """
     root = Path(root).expanduser().resolve()
     snapshot = descriptor.get("bids_source", {})
@@ -667,11 +794,24 @@ def open_bids_eeg_recording(root, descriptor):
     recording_id = descriptor["recording_id"]
     if recording_id not in snapshot["files"]:
         raise ValueError("Source snapshot omits its signal file")
+    signal = _path(root, recording_id, external_roots)
+    if signal.suffix not in _EEG_EXTENSIONS:
+        raise ValueError("Unsupported BIDS EEG encoding")
+    recording_files = _recording_files(root, signal, external_roots)
+    for path in recording_files:
+        name = path.relative_to(root).as_posix()
+        if name not in snapshot["files"]:
+            raise ValueError(f"Source snapshot omits recording file: {name}")
+    # Timestamps detect some changes during inspection. They need not match
+    # across checkouts of the same data. Keep reading older saved snapshots.
     for name, expected in snapshot["files"].items():
-        actual = _snapshot(_path(root, name), metadata="sha256" in expected)
-        if actual != expected:
+        path = _path(root, name, external_roots)
+        if recording_files.get(path, True) or "sha256" in expected:
+            unchanged = _hash(path) == expected.get("sha256")
+        else:
+            unchanged = path.stat().st_size == expected.get("size")
+        if not unchanged:
             raise ValueError(f"Inspected source changed: {name}")
-    signal = _path(root, recording_id)
     digest = descriptor.get("expected_sha256")
     if digest is not None:
         if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
@@ -680,8 +820,9 @@ def open_bids_eeg_recording(root, descriptor):
             raise ValueError("Signal checksum differs from expected_sha256")
     raw = load_eeg_to_mne(signal, preload=False, verbose=False)
     try:
+        _check_reader(raw, signal, recording_files)
         header = _header(raw)
-        if raw.preload or header != {key: descriptor[key] for key in header}:
+        if header != {key: descriptor[key] for key in header}:
             raise ValueError("Decoded source header differs from inspection")
     except BaseException:
         raw.close()

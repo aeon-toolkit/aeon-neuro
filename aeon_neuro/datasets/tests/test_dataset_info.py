@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from aeon_neuro.datasets import (
+    BIDSInspectionReport,
     EEGDatasetInfo,
     RecordingInfo,
     inspect_bids_eeg,
@@ -208,11 +209,11 @@ def test_missing_channel_status_is_not_reported_as_clean(source):
 
 def test_loader_closes_every_owned_handle_when_a_later_read_fails(source, monkeypatch):
     """A failed recording must close both earlier and current source handles."""
-    original = module.open_bids_eeg_recording
+    original = module._open_bids_eeg_recording
     closed = []
 
-    def watched(root, descriptor):
-        raw = original(root, descriptor)
+    def watched(root, descriptor, **kwargs):
+        raw = original(root, descriptor, **kwargs)
         close = raw.close
 
         def close_and_record():
@@ -228,26 +229,58 @@ def test_loader_closes_every_owned_handle_when_a_later_read_fails(source, monkey
             raw.get_data = broken
         return raw
 
-    monkeypatch.setattr(module, "open_bids_eeg_recording", watched)
+    monkeypatch.setattr(module, "_open_bids_eeg_recording", watched)
     with pytest.raises(RuntimeError, match="sample read failed"):
         load_bids_dataset(source[0])
     assert len(closed) == 2
 
 
-def test_blocked_report_and_changed_metadata_do_not_load_partial_data(
-    source, monkeypatch
-):
+def test_blocked_report_and_changed_metadata_do_not_load_partial_data(source):
     """Blockers and stale snapshots must prevent a usable partial load."""
     root, _ = source
     report = inspect_bids_eeg(root)
-    blocked = deepcopy(report)
-    blocked["ready"] = False
+    blocked = inspect_bids_eeg(root, subjects=["99"])
     with pytest.raises(ValueError, match="ready"):
-        EEGDatasetInfo(blocked)
+        load_bids_dataset(root, report=blocked)
     (root / "participants.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(module, "inspect_bids_eeg", lambda *args, **kwargs: report)
     with pytest.raises(ValueError, match="Inspected source changed"):
-        load_bids_dataset(root)
+        load_bids_dataset(root, report=report)
+
+
+def test_load_saved_report_without_discovering_again(source, monkeypatch):
+    """The reviewed IDs, order and metadata survive JSON replay."""
+    root, _ = source
+    report = inspect_bids_eeg(root, subjects="02")
+    assert report.ready
+    assert len(report.recordings) == 1
+    (recording,) = report.recordings
+    assert recording.recording_id == report.source_ids[0]
+    assert recording.entities["subject"] == "02"
+    assert recording.events[0]["trial_type"] == "left"
+    assert all(issue.severity == "warning" for issue in report.issues)
+    saved = json.loads(json.dumps(report.to_dict()))
+    restored = BIDSInspectionReport(saved)
+    saved["source_ids"].clear()
+    recording.events[0]["trial_type"] = "edited"
+    assert restored.source_ids == report.source_ids
+    assert restored.recordings[0].events[0]["trial_type"] == "left"
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Discovery during replay")
+
+    monkeypatch.setattr(module, "inspect_bids_eeg", unexpected)
+    X, info = load_bids_dataset(root, report=restored)
+    assert X.shape == (1, 2, 256)
+    assert info.source_ids == report.source_ids
+    with pytest.raises(ValueError, match="entity filters"):
+        load_bids_dataset(root, subjects="02", report=restored)
+
+
+@pytest.mark.parametrize("state", [{"version": 1}, {"version": 2}])
+def test_incomplete_saved_report_fails_at_restoration(state):
+    """The public report constructor rejects malformed saved envelopes."""
+    with pytest.raises(ValueError, match="inspection state"):
+        BIDSInspectionReport(state)
 
 
 @pytest.mark.parametrize(
@@ -264,7 +297,7 @@ def test_blocked_report_and_changed_metadata_do_not_load_partial_data(
 )
 def test_info_rejects_misaligned_inspection_reports(source, fault):
     """Saved facts must identify selected observations and their coordinates."""
-    report = inspect_bids_eeg(source[0])
+    report = inspect_bids_eeg(source[0]).to_dict()
     if fault == "version":
         report["version"] = 1
     elif fault == "source_order":
@@ -285,7 +318,7 @@ def test_info_rejects_misaligned_inspection_reports(source, fault):
 
 def test_constructor_retains_detached_facts_without_signal_access(source, monkeypatch):
     """Metadata construction is cheap and detached from later report changes."""
-    report = inspect_bids_eeg(source[0])
+    report = inspect_bids_eeg(source[0]).to_dict()
 
     def unexpected(*args, **kwargs):
         raise AssertionError("Signal access while constructing metadata view")

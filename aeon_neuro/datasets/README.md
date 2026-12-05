@@ -43,17 +43,25 @@ still validate dense channel/sample axes, numeric types and supplied units.
 
 ## Local BIDS sources
 
-`inspect_bids_eeg` inspects supported EDF/BDF source headers and sidecars.
-`load_bids_dataset` loads recordings with shared information through the verified
-source opener. Existing case helpers accept that information and retain source
-provenance in `dataset.info`. Explicitly supplied channel rows remain available
-when an unrelated sidecar path is supplied; only an explicit absent channel
-sidecar marks those rows unavailable. See [BIDS loading](../../docs/bids-dataset-info.md).
+`inspect_bids_eeg` reads headers and sidecars for continuous EDF, BDF,
+BrainVision and EEGLAB. A blocked recording can still expose its published
+event labels through the named inspection report. `load_bids_dataset` accepts
+entity filters or a reviewed report and returns full recordings with aligned
+`EEGDatasetInfo`. It checks metadata hashes, signal file sizes and the decoded
+header, so identical copies can have different file timestamps. Supply
+`external_roots` at inspection and loading when source files use shared storage.
+Use `event_timing` during inspection to declare a published sample index base
+and onset tolerance. The reviewed report carries that declaration into replay.
+Existing case helpers retain source provenance in `dataset.info`.
+Explicitly supplied channel rows remain available when an unrelated sidecar path
+is supplied. Only an explicit absent channel sidecar marks those rows
+unavailable. See [BIDS loading](../../docs/bids-dataset-info.md).
 
 ## Executed EEG processing
 
 `info.process` keeps arrays, current layouts, original source support and executed
 history aligned for channel selection, scaling, crop, resampling, filtering and
 reference operations. It uses exact requested resampling ratios with bounded
-filter factors. Changing the rate requires at least two input samples per row;
-shorter rows raise `ValueError` without modifying arrays or information. See [the information guide](../../docs/eeg-information.md).
+filter factors. Changing the rate requires at least two input samples per row.
+Shorter rows raise `ValueError` without modifying arrays or information.
+See the [EEG information guide](../../docs/eeg-information.md).
