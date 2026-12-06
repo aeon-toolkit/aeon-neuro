@@ -236,6 +236,50 @@ def test_resampling_preserves_requested_sample_grid(length, rate, target, up, do
     restored.validate_layout(output)
 
 
+@pytest.mark.parametrize(
+    "target, up, down, expected_length",
+    [(100, 25, 16, 101), (200, 25, 8, 202)],
+)
+def test_chained_resampling_stops_at_original_support(
+    target, up, down, expected_length
+):
+    """Successive round-ups can produce samples past the original interval."""
+    from scipy.signal import resample_poly
+
+    X = np.arange(101, dtype=float)[None, None, :]
+    info = EEGDatasetInfo.from_arrays(X, sfreq=100, channel_names=["C3"])
+    downsampled, intermediate = info.process(X, "resample", sfreq=64)
+    assert downsampled.shape[-1] == 65
+    expected = resample_poly(downsampled, up, down, axis=-1, padtype="reflect")
+    assert expected.shape[-1] > expected_length
+
+    output, changed = intermediate.process(downsampled, "resample", sfreq=target)
+    np.testing.assert_array_equal(output, expected[..., :expected_length])
+    assert changed.sfreq == target
+    assert changed.layouts[0]["source_sample_step"] == 100 / target
+    assert changed.cases[0]["source_support"] == [0, 101]
+    assert changed.history[-1]["parameters"]["output_layouts"][0]["n_samples"] == (
+        expected_length
+    )
+    restored = EEGDatasetInfo(json.loads(json.dumps(changed.to_dict())))
+    restored.validate_layout(output)
+
+
+def test_chained_resampling_respects_each_row_of_a_dense_input():
+    """Equal current lengths can hide different original support limits."""
+    X = [np.arange(length, dtype=float)[None, :] for length in (101, 102)]
+    info = EEGDatasetInfo.from_arrays(X, sfreq=100, channel_names=["C3"])
+    downsampled, intermediate = info.process(X, "resample", sfreq=50)
+    dense = np.stack(downsampled)
+    assert dense.shape == (2, 1, 51)
+
+    output, changed = intermediate.process(dense, "resample", sfreq=100)
+    assert isinstance(output, list)
+    assert [array.shape for array in output] == [(1, 101), (1, 102)]
+    assert [case["source_support"] for case in changed.cases] == [[0, 101], [0, 102]]
+    changed.validate_layout(output)
+
+
 def test_resampled_recording_event_cases_and_crops_follow_original_grid(source):
     """Later event extraction must consume the same samples as the stored map."""
     from scipy.signal import resample_poly

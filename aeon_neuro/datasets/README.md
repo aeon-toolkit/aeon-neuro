@@ -61,7 +61,8 @@ unavailable. See [BIDS loading](../../docs/bids-dataset-info.md).
 
 `info.process` keeps arrays, current layouts, original source support and executed
 history aligned for channel selection, scaling, crop, resampling, filtering and
-reference operations. It uses exact requested resampling ratios with bounded
-filter factors. Changing the rate requires at least two input samples per row.
+reference operations. Resampling uses the exact requested rate ratio with bounded
+filter factors and keeps samples within each row's original support. Changing
+the rate requires at least two input samples per row.
 Shorter rows raise `ValueError` without modifying arrays or information.
 See the [EEG information guide](../../docs/eeg-information.md).

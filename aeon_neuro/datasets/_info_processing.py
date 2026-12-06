@@ -1,5 +1,6 @@
 """Execute bounded EEG operations while preserving source and current layouts."""
 
+from bisect import bisect_left
 from copy import deepcopy
 from fractions import Fraction
 from importlib.metadata import version
@@ -41,7 +42,7 @@ def _names(value, names):
     return [names.index(name) for name in value]
 
 
-def _apply(array, layout, operation, parameters):
+def _apply(array, layout, operation, parameters, *, source_stop):
     names, rate = layout.channel_names, layout.sampling_frequency
     if operation == "channels":
         picks = _names(parameters["names"], names)
@@ -112,7 +113,16 @@ def _apply(array, layout, operation, parameters):
         )
         layout.sampling_frequency = target
         layout.source_sample_step *= rate / target
-        return result
+        # Repeated ceiling counts can extend the new grid past the original
+        # interval. Find its first excluded coordinate using the stored grid.
+        stop = bisect_left(
+            range(result.shape[-1]),
+            source_stop,
+            key=lambda index: (
+                layout.source_origin_sample + index * layout.source_sample_step
+            ),
+        )
+        return result[:, :stop]
     if operation == "filter":
         from aeon_neuro.transformations.series import BandPassSeriesTransformer
 
@@ -147,8 +157,10 @@ def _process(X, info, operation, parameters):
     view = deepcopy(info._view) if info._view is not None else _recording_view(info)
     before = [layout.to_dict() for layout in view.layouts]
     arrays = []
-    for array, layout in zip(X, view.layouts, strict=True):
-        result = _apply(array, layout, operation, parameters)
+    for array, row, layout in zip(X, view.rows, view.layouts, strict=True):
+        result = _apply(
+            array, layout, operation, parameters, source_stop=row.source_support[1]
+        )
         if operation in ("filter", "resample"):
             # Later cases can depend on neighboring samples of this input row.
             layout.temporal_context = "whole_row"
@@ -179,6 +191,11 @@ def _process(X, info, operation, parameters):
         version=__version__,
         fit_scope="none; independently per row",
     )
-    output = np.stack(arrays) if isinstance(X, np.ndarray) else arrays
+    output = arrays
+    if isinstance(X, np.ndarray) and all(
+        array.shape == arrays[0].shape for array in arrays
+    ):
+        # Rows with the same input length can have different remaining support.
+        output = np.stack(arrays)
     processed.validate_layout(output)
     return output, processed

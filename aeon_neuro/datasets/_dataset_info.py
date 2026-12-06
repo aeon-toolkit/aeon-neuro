@@ -924,7 +924,8 @@ class EEGDatasetInfo:
         Returns
         -------
         X_processed : np.ndarray or list of np.ndarray
-            Detached processed arrays in the original row order.
+            Detached processed arrays in the original row order. Dense input
+            stays dense when the processed rows have matching shapes.
         info_processed : EEGDatasetInfo
             Updated current layouts, original support and executed history.
 
@@ -933,6 +934,7 @@ class EEGDatasetInfo:
         Operations are ``channels`` (names), ``scale`` (factor, units), ``crop``
         (tmin/tmax, optional start_time), ``resample`` (sfreq), ``filter``
         (l_freq/h_freq, optional method), and ``reference`` (channels).
+        Resampling discards output samples at or beyond the original support end.
         Original source metadata and coordinates are preserved. Current layouts,
         conservative contributing support and an executed history record change
         together. Operations run independently per aligned row, without fitting.

@@ -173,11 +173,14 @@ resampling conservatively retain the complete contributing input row as source
 support. Pointwise operations permit exact derived intervals. The ordinary
 split validator checks known original-source support across partitions.
 
-Resampling uses SciPy's `resample_poly` with the exact decimal rate ratio, reflected
-boundaries and `ceil(input_count * target_rate / input_rate)` output samples. The
-sample grid does not change to fit the rounded count. Reduced numerator and
-denominator above 100,000 raise before filter allocation. Source stats and
-metadata history do not authenticate arbitrary external array edits.
+Resampling uses SciPy's `resample_poly` with the exact decimal rate ratio and
+reflected boundaries. SciPy produces `ceil(input_count * target_rate / input_rate)`
+samples. Any output samples at or past the exclusive end of the original source
+support are dropped. This can occur after successive resampling operations round
+up their output counts. Rows keep their requested sample grid. When output
+shapes differ, the result is a list of arrays. A reduced numerator or denominator
+above 100,000 raises before filter allocation. Source stats and metadata history
+do not authenticate arbitrary external array edits.
 
 ## Dictionary structure
 
