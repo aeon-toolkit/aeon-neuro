@@ -56,3 +56,15 @@ Existing case helpers retain source provenance in `dataset.info`.
 Explicitly supplied channel rows remain available when an unrelated sidecar path
 is supplied. Only an explicit absent channel sidecar marks those rows
 unavailable. See [BIDS loading](../../docs/bids-dataset-info.md).
+
+## Executed EEG processing
+
+`info.process` keeps arrays, current layouts, original source support and executed
+history aligned for channel selection, scaling, crop, resampling, filtering and
+reference operations. Resampling uses the exact requested rate ratio with bounded
+filter factors and preserves exact source-grid coordinates through JSON replay.
+Changing the rate requires at least two input samples per row. Resampling at
+the current rate preserves temporal context. Pass the full `EEGDatasetInfo`
+to the case builder to retain processing provenance and original-source
+support checks during split validation.
+See the [EEG information guide](../../docs/eeg-information.md).
