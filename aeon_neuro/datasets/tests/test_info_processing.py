@@ -114,6 +114,12 @@ def test_processing_chain_updates_current_layout_without_rewriting_source(source
         "resample",
     ]
     assert all(r["parameters"]["execution"] == "performed" for r in resampled.history)
+    assert [r["parameters"]["backend_versions"].keys() for r in resampled.history] == [
+        {"numpy"},
+        {"numpy"},
+        {"numpy", "aeon"},
+        {"numpy", "scipy"},
+    ]
     EEGDatasetInfo(json.loads(json.dumps(resampled.to_dict()))).validate_layout(Y)
     _, subset = resampled.select(Y, [0])
     assert (
@@ -133,10 +139,39 @@ def test_reference_and_filter_match_independent_operations():
     np.testing.assert_array_equal(
         Y, filter_data(X, 32, 2.0, 8.0, method="iir", verbose=False)
     )
+    assert referenced.history[-1]["parameters"]["backend_versions"].keys() == {"numpy"}
+    assert filtered.history[-1]["parameters"]["backend_versions"].keys() == {
+        "numpy",
+        "aeon",
+        "mne",
+    }
     assert filtered.history[-1]["parameters"]["support_policy"].startswith(
         "conservative"
     )
     np.testing.assert_array_equal(X, example_info()[0])
+
+
+@pytest.mark.parametrize(
+    "operation,key", [("channels", "names"), ("reference", "channels")]
+)
+def test_channel_name_tuples_are_saved_as_lists(operation, key):
+    """Ordered tuples can be replayed from portable history."""
+    X, info = example_info()
+    names = ("C4", "C3")
+    output, processed = info.process(X, operation, **{key: names})
+    restored = EEGDatasetInfo(json.loads(json.dumps(processed.to_dict())))
+    parameters = restored.history[0]["parameters"]["parameters"]
+    assert parameters == {key: list(names)}
+    expected, _ = info.process(X, operation, **parameters)
+    np.testing.assert_array_equal(output, expected)
+
+
+def test_rereferencing_rejects_mixed_current_units():
+    """Subtracting signals with different current units is undefined."""
+    X, info = example_info()
+    X, info = info.process(X, "scale", factor=1e6, units=["V", "uV"])
+    with pytest.raises(ValueError, match="equal known current channel units"):
+        info.process(X, "reference", channels="average")
 
 
 @pytest.mark.parametrize(
@@ -237,19 +272,26 @@ def test_resampling_preserves_requested_sample_grid(length, rate, target, up, do
 
 
 @pytest.mark.parametrize(
-    "target, up, down, expected_length",
-    [(100, 25, 16, 101), (200, 25, 8, 202)],
+    "intermediate_rate, intermediate_length, target, up, down, expected_length",
+    [
+        (64, 65, 100, 25, 16, 101),
+        (64, 65, 200, 25, 8, 202),
+        (57, 58, 100, 100, 57, 101),
+    ],
 )
+@pytest.mark.parametrize("restore", [False, True])
 def test_chained_resampling_stops_at_original_support(
-    target, up, down, expected_length
+    intermediate_rate, intermediate_length, target, up, down, expected_length, restore
 ):
     """Successive round-ups can produce samples past the original interval."""
     from scipy.signal import resample_poly
 
     X = np.arange(101, dtype=float)[None, None, :]
     info = EEGDatasetInfo.from_arrays(X, sfreq=100, channel_names=["C3"])
-    downsampled, intermediate = info.process(X, "resample", sfreq=64)
-    assert downsampled.shape[-1] == 65
+    downsampled, intermediate = info.process(X, "resample", sfreq=intermediate_rate)
+    assert downsampled.shape[-1] == intermediate_length
+    if restore:
+        intermediate = EEGDatasetInfo(json.loads(json.dumps(intermediate.to_dict())))
     expected = resample_poly(downsampled, up, down, axis=-1, padtype="reflect")
     assert expected.shape[-1] > expected_length
 
@@ -263,6 +305,40 @@ def test_chained_resampling_stops_at_original_support(
     )
     restored = EEGDatasetInfo(json.loads(json.dumps(changed.to_dict())))
     restored.validate_layout(output)
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_exact_saved_grid_decides_which_side_of_endpoint_a_sample_lies(direction):
+    """Two points with the same rounded float can straddle an exclusive stop."""
+    X = np.ones((1, 1, 8))
+    info = EEGDatasetInfo.from_arrays(X, sfreq=8, channel_names=["C3"])
+    report = info.to_dict()
+    layout = report["view"]["layouts"][0]
+    layout["source_sample_step"] = 8 / 7
+    layout["source_grid_fractions"] = [
+        [0, 1],
+        [8 * 10**17 + direction, 7 * 10**17],
+    ]
+    if direction > 0:
+        with pytest.raises(ValueError, match="exceeds its original source support"):
+            EEGDatasetInfo(report)
+    else:
+        restored = EEGDatasetInfo(json.loads(json.dumps(report)))
+        restored.validate_layout(X)
+        assert restored.layouts[0] == layout
+
+
+def test_legacy_layout_without_exact_grid_can_still_be_resampled():
+    """Existing reports supply their grid through the original float fields."""
+    X = np.arange(101, dtype=float)[None, None, :]
+    info = EEGDatasetInfo.from_arrays(X, sfreq=100, channel_names=["C3"])
+    X, downsampled = info.process(X, "resample", sfreq=64)
+    report = downsampled.to_dict()
+    report["view"]["layouts"][0].pop("source_grid_fractions")
+    legacy = EEGDatasetInfo(json.loads(json.dumps(report)))
+    output, changed = legacy.process(X, "resample", sfreq=100)
+    assert output.shape[-1] == 101
+    assert changed.layouts[0]["source_grid_fractions"] == [[0, 1], [1, 1]]
 
 
 def test_chained_resampling_respects_each_row_of_a_dense_input():
@@ -297,9 +373,11 @@ def test_resampled_recording_event_cases_and_crops_follow_original_grid(source):
     current = dataset.info
     assert current.layouts[0]["source_origin_sample"] == pytest.approx(35.2)
     assert current.layouts[0]["source_sample_step"] == 1.6
+    assert current.layouts[0]["source_grid_fractions"] == [[176, 5], [8, 5]]
     output, cropped = current.process(dataset.X, "crop", tmin=0.1, tmax=0.3)
     np.testing.assert_array_equal(output[0], original[0, :, 14:18])
     assert cropped.layouts[0]["source_origin_sample"] == pytest.approx(38.4)
+    assert cropped.layouts[0]["source_grid_fractions"] == [[192, 5], [8, 5]]
     assert cropped.cases[0]["source_support"] == [0, 256]
     assert cropped.history[-2]["parameters"]["backend_versions"]["scipy"]
 
@@ -436,11 +514,19 @@ def test_singleton_resampling_preserves_inputs_after_a_later_row_fails():
         np.testing.assert_array_equal(actual, expected)
 
 
-def test_singleton_resampling_at_the_original_rate_is_safe():
+def test_singleton_resampling_at_the_original_rate_is_safe(monkeypatch):
     """An unchanged sampling grid needs no reflected filter boundaries."""
+    import scipy.signal
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Same-rate resampling should not call SciPy")
+
+    monkeypatch.setattr(scipy.signal, "resample_poly", unexpected)
     X = np.ones((2, 1, 1))
     info = EEGDatasetInfo.from_arrays(X, sfreq=1, channel_names=["C3"])
     result, updated = info.process(X, "resample", sfreq=1)
     np.testing.assert_array_equal(result, X)
     assert updated.sfreq == 1
+    assert updated.layouts == info.layouts
+    assert updated.history[-1]["parameters"]["backend_versions"].keys() == {"numpy"}
     assert not np.shares_memory(result, X)

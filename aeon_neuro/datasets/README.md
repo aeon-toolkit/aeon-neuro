@@ -62,7 +62,9 @@ unavailable. See [BIDS loading](../../docs/bids-dataset-info.md).
 `info.process` keeps arrays, current layouts, original source support and executed
 history aligned for channel selection, scaling, crop, resampling, filtering and
 reference operations. Resampling uses the exact requested rate ratio with bounded
-filter factors and keeps samples within each row's original support. Changing
-the rate requires at least two input samples per row.
-Shorter rows raise `ValueError` without modifying arrays or information.
+filter factors and preserves exact source-grid coordinates through JSON replay.
+Changing the rate requires at least two input samples per row. Resampling at
+the current rate preserves temporal context. Pass the full `EEGDatasetInfo`
+to the case builder to retain processing provenance and original-source
+support checks during split validation.
 See the [EEG information guide](../../docs/eeg-information.md).

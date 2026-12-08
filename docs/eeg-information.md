@@ -167,20 +167,31 @@ X, info = info.process(X, "resample", sfreq=64)
 ```
 
 Current rate/channel/unit/grid fields change while original acquisition facts
-remain intact. Executed history records implementation versions, parameters and
-original application scopes. Selection preserves earlier scopes. Filtering and
-resampling conservatively retain the complete contributing input row as source
-support. Pointwise operations permit exact derived intervals. The ordinary
-split validator checks known original-source support across partitions.
+remain intact. Executed history records the backends used, parameters and
+original application scopes. Channel selection and rereferencing accept lists or
+tuples of channel names and store them as lists in history. Rereferencing
+requires all current channels to have the same known unit.
+Selection preserves earlier scopes. Filtering and rate changes conservatively
+retain the complete contributing input row as source support. Resampling to
+the current rate leaves temporal context unchanged. Pointwise operations permit
+exact derived intervals.
+
+Pass the full `EEGDatasetInfo` to `build_classification_dataset` so the split
+validator can check original-source support across partitions. Its
+`current_metadata` descriptors describe the current recording layout and can be
+used with the plain case helpers. Building a dataset from those descriptors
+alone drops processing provenance and skips the original-source support checks
+during split validation.
 
 Resampling uses SciPy's `resample_poly` with the exact decimal rate ratio and
 reflected boundaries. SciPy produces `ceil(input_count * target_rate / input_rate)`
 samples. Any output samples at or past the exclusive end of the original source
 support are dropped. This can occur after successive resampling operations round
-up their output counts. Rows keep their requested sample grid. When output
-shapes differ, the result is a list of arrays. A reduced numerator or denominator
-above 100,000 raises before filter allocation. Source stats and metadata history
-do not authenticate arbitrary external array edits.
+up their output counts. Exact grid coordinates are retained through further
+processing and JSON round trips. Rows keep their requested sample grid. When
+output shapes differ, the result is a list of arrays. A reduced numerator or
+denominator above 100,000 raises before filter allocation. Source stats and
+metadata history do not authenticate arbitrary external array edits.
 
 ## Dictionary structure
 
@@ -311,14 +322,16 @@ Each `layouts` entry contains:
 | `reference` | supplied value or None | Declared current reference, unknown for `from_arrays`. |
 | `source_origin_sample` | float | Nonnegative source-grid coordinate of current sample zero. |
 | `source_sample_step` | float | Positive source-grid increment per current sample. With a known source, equals source rate divided by current rate. |
+| `source_grid_fractions` | list of two lists of int, optional | Exact origin and step in that order, each stored as a numerator and positive denominator. The floats above are their rounded equivalents. Older layouts can omit this field and retain their declared precision. |
 | `temporal_context` | str, optional | `pointwise` or `whole_row`, describing whether contributing support is pointwise or spans the row. Constructors use `pointwise`; validation treats omission as `whole_row`. |
 | `source_channel_names` | list of str, optional | Ordered original channels corresponding to current names. Omission uses `channel_names`; supplied mappings must align with the current channel count. |
 
 The source coordinate for current sample `j` is
 `source_origin_sample + j * source_sample_step`. Grid points must fall inside
-the row's contributing support `[start, stop)`; a point at `stop` is outside it.
-Grid arithmetic uses normalized Python numbers and rejects nonfinite results,
-so NumPy integer overflow cannot bypass the support check.
+the row's contributing support `[start, stop)`. The point at `stop` is outside
+that interval. When available, validation uses the exact fractions to decide
+which side of the endpoint a sample falls on. Grid arithmetic uses normalized
+Python numbers and rejects nonfinite results to prevent NumPy integer overflow.
 A source-only object has no stored current view;
 `layouts` derives recording layouts on demand, while `cases` and `case_ids`
 raise `ValueError`. Uniform `sfreq`, `channel_names` and `units` accessors also

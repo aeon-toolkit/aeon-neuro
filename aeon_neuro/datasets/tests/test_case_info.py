@@ -116,6 +116,8 @@ def _window_dataset(source, operation):
         X, info = info.process(X, "filter", l_freq=2, h_freq=8, method="iir")
     elif operation == "crop":
         X, info = info.process(X, "crop", tmin=1, tmax=7)
+    elif operation == "resample":
+        X, info = info.process(X, "resample", sfreq=info.sfreq)
     else:
         X, info = info.process(X, "channels", names=["C3"])
     cases = make_fixed_length_cases(
@@ -145,11 +147,13 @@ def test_split_validation_enforces_shared_processing_support(source):
         )
 
 
-@pytest.mark.parametrize("operation,origin", [("channels", 0), ("crop", 32)])
+@pytest.mark.parametrize(
+    "operation,origin", [("channels", 0), ("crop", 32), ("resample", 0)]
+)
 def test_pointwise_recording_operations_keep_exact_independent_case_support(
     source, operation, origin
 ):
-    """Channel selection/cropping must not claim whole-recording time mixing."""
+    """Pointwise operations retain independent source intervals."""
     from aeon_neuro.datasets import validate_classification_split
 
     dataset = _window_dataset(source, operation)

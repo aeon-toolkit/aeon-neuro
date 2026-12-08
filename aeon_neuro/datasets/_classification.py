@@ -256,7 +256,9 @@ def build_classification_dataset(X, metadata, cases, *, on_out_of_bounds="raise"
         Other metadata is retained. If supplied, ``n_samples`` must match X.
         Shared information supplies current descriptors and retains original
         source/history provenance, making ``result.info`` available without a
-        separate problem-definition format.
+        separate problem-definition format. Passing only ``info.current_metadata``
+        drops that provenance and skips original-source support checks during
+        split validation.
     cases : iterable of dict
         Rows from a case helper or a custom recipe. Required fields are
         ``case_id``, ``recording_id``, ``start_sample``, ``stop_sample``, ``label``

@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import dataclass, field, fields
+from fractions import Fraction
 
 
 @dataclass(kw_only=True)
@@ -84,6 +85,10 @@ class _CaseRow(_Record):
     source_support: list[int]
 
 
+def _source_grid_fractions(origin, step):
+    return [[value.numerator, value.denominator] for value in (origin, step)]
+
+
 @dataclass
 class _SignalLayout(_Record):
     """Current signal layout and its mapping onto an optional source grid."""
@@ -97,6 +102,24 @@ class _SignalLayout(_Record):
     reference: object = None
     temporal_context: str = "whole_row"
     source_channel_names: list[str] | None = None
+    source_grid_fractions: list[list[int]] | None = None
+
+    @property
+    def sample_grid(self):
+        # Older reports have only decimal coordinates. Keep their declared grid.
+        if self.source_grid_fractions is None:
+            return (
+                Fraction(str(self.source_origin_sample)),
+                Fraction(str(self.source_sample_step)),
+            )
+        origin, step = self.source_grid_fractions
+        return Fraction(*origin), Fraction(*step)
+
+    def set_sample_grid(self, origin, step):
+        self.source_origin_sample = float(origin)
+        self.source_sample_step = float(step)
+        self.source_grid_fractions = _source_grid_fractions(origin, step)
+        self._present = self._present | {"source_grid_fractions"}
 
 
 @dataclass

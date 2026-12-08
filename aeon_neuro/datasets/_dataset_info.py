@@ -284,7 +284,9 @@ class EEGDatasetInfo:
         Original participant-column dictionary, or None when unavailable.
     current_metadata : list of dict
         Detached recording descriptors matching current arrays, with original
-        source annotations retained. Raises ValueError for constructed cases.
+        source annotations retained. Use the full information object when
+        building cases that need processing provenance for split validation.
+        Raises ValueError for constructed cases.
     case_table : pandas.DataFrame
         Detached table of current case identities and contributing support.
         Requires a current view, like cases.
@@ -851,6 +853,11 @@ class EEGDatasetInfo:
         sample count describe the current layout; other fields retain source
         context. Original descriptors remain in ``metadata``. Already segmented
         cases raise because they are not recording inputs for case construction.
+
+        Pass this ``EEGDatasetInfo`` object to ``build_classification_dataset``
+        to retain processing history and original-source support for split
+        validation. Passing these descriptors alone drops that provenance and
+        skips the original-source support checks.
         """
         from aeon_neuro.datasets._info_view import _current_metadata
 
@@ -934,7 +941,10 @@ class EEGDatasetInfo:
         Operations are ``channels`` (names), ``scale`` (factor, units), ``crop``
         (tmin/tmax, optional start_time), ``resample`` (sfreq), ``filter``
         (l_freq/h_freq, optional method), and ``reference`` (channels).
-        Resampling discards output samples at or beyond the original support end.
+        The names in ``channels`` and channel picks in ``reference`` accept lists
+        or tuples. History records either sequence as a list. Rate changes use
+        exact source-grid coordinates to discard output at or beyond the original
+        support end. Resampling to the current rate preserves temporal context.
         Original source metadata and coordinates are preserved. Current layouts,
         conservative contributing support and an executed history record change
         together. Operations run independently per aligned row, without fitting.
