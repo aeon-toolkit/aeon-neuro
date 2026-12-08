@@ -47,6 +47,7 @@ dependencies = [
     "umap-learn",
     "torch",
     "braindecode>=2.0,<3",
+    "spd-learn>=0.2.1",
     "huggingface_hub",
     "safetensors",
 ]
