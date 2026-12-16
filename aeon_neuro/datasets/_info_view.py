@@ -1,6 +1,7 @@
 """Validate current case layouts independently of original acquisition facts."""
 
 from copy import deepcopy
+from fractions import Fraction
 from math import ceil, floor
 from numbers import Real
 
@@ -12,7 +13,7 @@ from aeon_neuro.datasets._classification import (
     _integer,
     _samples,
 )
-from aeon_neuro.datasets._info_records import _CurrentView
+from aeon_neuro.datasets._info_records import _CurrentView, _source_grid_fractions
 
 
 def _collection(X):
@@ -150,9 +151,15 @@ def _validate_view(view, sources):
                 raise ValueError("Current sample grid must be finite") from exc
             if not np.isfinite(last):
                 raise ValueError("Current sample grid must be finite")
-            # The stop coordinate is excluded even for fractional sample grids;
-            # adding a tolerance here would admit samples outside the support.
-            if first < start or last >= stop:
+            grid_start, grid_stop = first, last
+            if "source_grid_fractions" in layout:
+                grid_start, grid_step = _validate_source_grid(
+                    layout["source_grid_fractions"], first, step
+                )
+                grid_stop = grid_start + (length - 1) * grid_step
+            # The stop coordinate is excluded. A rounded display coordinate
+            # cannot decide whether an exact grid point falls inside it.
+            if grid_start < start or grid_stop >= stop:
                 raise ValueError(
                     "Current sample grid exceeds its original source support"
                 )
@@ -184,6 +191,28 @@ def _validate_view(view, sources):
         return _CurrentView._from_dict({**view, "rows": rows, "layouts": layouts})
     except (KeyError, TypeError, IndexError) as exc:
         raise ValueError("Incomplete current-layout view") from exc
+
+
+def _validate_source_grid(grid, first, step):
+    if (
+        not isinstance(grid, list)
+        or len(grid) != 2
+        or any(
+            not isinstance(pair, list)
+            or len(pair) != 2
+            or any(type(value) is not int for value in pair)
+            or pair[1] <= 0
+            for pair in grid
+        )
+    ):
+        raise ValueError("Exact source grid must contain two integer fractions")
+    origin, increment = (Fraction(*pair) for pair in grid)
+    try:
+        if float(origin) == first and float(increment) == step:
+            return origin, increment
+    except OverflowError as exc:
+        raise ValueError("Exact source grid must be finite") from exc
+    raise ValueError("Exact source grid disagrees with its layout coordinates")
 
 
 def _source_units(descriptor, names):
@@ -305,17 +334,22 @@ def _case_view(info, dataset):
             # input picks so units and source geometry do not follow an alias.
             layout["source_channel_names"] = list(input_names)
         if input_layout is not None:
-            layout["source_origin_sample"] = (
-                input_layout.source_origin_sample
-                + row["start_sample"] * input_layout.source_sample_step
+            origin, step = (
+                input_layout.source_origin_sample,
+                input_layout.source_sample_step,
             )
-            layout["source_sample_step"] = input_layout.source_sample_step
+            if input_layout.source_grid_fractions is not None:
+                origin, step = input_layout.sample_grid
+            first = origin + row["start_sample"] * step
+            layout["source_origin_sample"] = float(first)
+            layout["source_sample_step"] = float(step)
+            if input_layout.source_grid_fractions is not None:
+                layout["source_grid_fractions"] = _source_grid_fractions(first, step)
             layout["temporal_context"] = input_layout.temporal_context
             if layout["temporal_context"] == "pointwise":
                 # Pointwise operations do not mix times. Map only this case,
                 # unlike filtering/resampling which retain the full input row.
-                first = layout["source_origin_sample"]
-                stop = first + layout["n_samples"] * layout["source_sample_step"]
+                stop = first + layout["n_samples"] * step
                 row["source_support"] = [
                     floor(first),
                     min(ceil(stop), input_row.source_support[1]),

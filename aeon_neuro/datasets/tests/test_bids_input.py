@@ -587,6 +587,16 @@ def test_declared_sample_index_base_replays_bids_events(bids):
     np.testing.assert_array_equal(fresh, X)
     assert fresh_info.events == info.events
 
+    # Resampling changes the current grid. The declared samples still refer to
+    # the published recording and must survive alongside the processing history.
+    X_resampled, resampled = info.process(X, "resample", sfreq=16)
+    replay = EEGDatasetInfo(json.loads(json.dumps(resampled.to_dict())))
+    assert X_resampled.shape == (1, 2, 128)
+    replay.validate_layout(X_resampled)
+    assert replay.events == info.events
+    assert replay.to_dict()["bids_event_timing"] == timing
+    assert replay.history[-1]["step"] == "resample"
+
     with pytest.raises(ValueError, match="before replay"):
         load_bids_dataset(root, report=restored, event_timing=timing)
     state["events"][1]["bids_event_sample"] = 130
