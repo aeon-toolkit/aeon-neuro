@@ -35,6 +35,7 @@ Deep learning
     EEGPTClassifier
     LabramClassifier
     SPDLearnClassifier
+    TSMNetClassifier
 
 
 Feature based

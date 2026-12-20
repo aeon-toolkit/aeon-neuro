@@ -8,6 +8,7 @@ from aeon_neuro.classification.deep_learning import (
     EEGConformerClassifier,
     EEGNetClassifier,
     SPDLearnClassifier,
+    TSMNetClassifier,
 )
 from aeon_neuro.classification.distance_based._riemannian_knn import (
     RiemannianKNNClassifier,
@@ -32,6 +33,7 @@ from aeon_neuro.transformations.collection.embedding._umap import UMAP
         (EEGNetClassifier, "n_epochs"),
         (DeepConvNetClassifier, "n_epochs"),
         (EEGConformerClassifier, "n_epochs"),
+        (TSMNetClassifier, "n_epochs"),
         (SPDLearnClassifier, "model"),
         (_BaseRiemannianCovarianceClassifier, "covariance_estimator"),
         (RiemannianMDMClassifier, "metric"),
