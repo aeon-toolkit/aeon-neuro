@@ -36,7 +36,6 @@ Deep learning
     LabramClassifier
     MAttClassifier
     SPDLearnClassifier
-    TSMNetClassifier
 
 
 Feature based
@@ -50,5 +49,6 @@ Feature based
     :template: class.rst
 
     CSPClassifier
+    FeatureClassifier
     SSVEPCCAClassifier
     XDAWNClassifier

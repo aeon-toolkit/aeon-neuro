@@ -79,6 +79,7 @@ Channel creation
     :template: class.rst
 
     CommonSpatialPatterns
+    RiemannianSpatialFilter
     TRCommonSpatialPatterns
     TimeDelayEmbedding
     UMAPChannelCreator

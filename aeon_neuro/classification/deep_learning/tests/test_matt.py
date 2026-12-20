@@ -88,14 +88,46 @@ def test_matt_attention_larger_than_filters():
         clf.fit(X, y)
 
 
-def test_matt_too_many_patches():
-    """More patches than samples after the temporal convolution raise."""
-    X, y = make_example_3d_numpy(
-        n_cases=6, n_channels=2, n_timepoints=20, random_state=0
-    )
-    clf = MAttClassifier(n_patches=50, n_epochs=1)
-    with pytest.raises(ValueError, match="n_patches must be between 1 and 21"):
+@pytest.mark.parametrize("n_spatial_filters", [0, -1])
+def test_matt_invalid_spatial_filters(n_spatial_filters):
+    """Only None selects the default number of spatial filters."""
+    X, y = make_example_3d_numpy(n_cases=6, n_channels=2, random_state=0)
+    clf = MAttClassifier(n_spatial_filters=n_spatial_filters, n_epochs=1)
+    with pytest.raises(ValueError, match="n_spatial_filters must be positive"):
         clf.fit(X, y)
+
+
+@pytest.mark.parametrize("n_patches", [0, -1, 4, 50])
+def test_matt_invalid_patch_length(n_patches):
+    """Six samples after convolution allow at most three covariance patches."""
+    X, y = make_example_3d_numpy(
+        n_cases=6, n_channels=2, n_timepoints=5, random_state=0
+    )
+    clf = MAttClassifier(n_patches=n_patches, n_epochs=1)
+    with pytest.raises(ValueError, match="n_patches.*at least two samples"):
+        clf.fit(X, y)
+
+
+def test_matt_extra_patch():
+    """Eight samples split at width two produce four patches instead of three."""
+    X, y = make_example_3d_numpy(
+        n_cases=6, n_channels=2, n_timepoints=7, random_state=0
+    )
+    clf = MAttClassifier(n_patches=3, n_epochs=1)
+    with pytest.raises(ValueError, match="produce 4 patches.*n_patches=3"):
+        clf.fit(X, y)
+
+
+@pytest.mark.parametrize("temporal_kernel", [3, 4])
+def test_matt_minimum_patch_length(temporal_kernel):
+    """Six or seven samples give three two-sample patches with either kernel."""
+    X, y = make_example_3d_numpy(
+        n_cases=6, n_channels=2, n_timepoints=6, random_state=0
+    )
+    params = MAttClassifier._get_test_params()
+    params.update(temporal_kernel=temporal_kernel, n_patches=3)
+    clf = MAttClassifier(**params).fit(X, y)
+    np.testing.assert_allclose(clf.predict_proba(X).sum(axis=1), 1.0, rtol=1e-5)
 
 
 def test_matt_aeon_estimator_checks():

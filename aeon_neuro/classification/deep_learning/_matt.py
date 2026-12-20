@@ -51,8 +51,8 @@ class MAttClassifier(SPDLearnClassifier):
     Parameters
     ----------
     n_spatial_filters : int or None, default=None
-        Number of spatial convolution filters. If None, the number of channels
-        in ``X``, as in SPD Learn and the paper's BCI IV 2a model.
+        Positive number of spatial convolution filters. If None, use the number
+        of channels in ``X``, as in SPD Learn and the paper's BCI IV 2a model.
     temporal_filters : int, default=20
         Number of temporal convolution filters, the size of each patch's
         covariance matrix.
@@ -63,7 +63,10 @@ class MAttClassifier(SPDLearnClassifier):
         Size of the SPD matrices after the attention layer, at most
         ``temporal_filters``.
     n_patches : int, default=3
-        Number of patches the series is split into in time.
+        Number of non-overlapping patches after temporal convolution. SPD Learn
+        rounds the patch length down and discards an incomplete final patch.
+        Each patch must contain at least two samples for covariance estimation,
+        and the number of full patches must equal ``n_patches``.
     batch_size : int, default=128
         Mini-batch size used for training and inference.
     n_epochs : int, default=350
@@ -159,6 +162,13 @@ class MAttClassifier(SPDLearnClassifier):
         from spd_learn.models import MAtt
         from torch import nn
 
+        n_filters = (
+            n_channels if self.n_spatial_filters is None else self.n_spatial_filters
+        )
+        if n_filters <= 0:
+            raise ValueError(
+                f"n_spatial_filters must be positive or None, got {n_filters}."
+            )
         if self.attention_size > self.temporal_filters:
             raise ValueError(
                 f"attention_size ({self.attention_size}) must be at most "
@@ -167,10 +177,20 @@ class MAttClassifier(SPDLearnClassifier):
         # series length after the temporal convolution, padded by kernel // 2
         pad = self.temporal_kernel // 2
         length = n_timepoints + 2 * pad - self.temporal_kernel + 1
-        if not 1 <= self.n_patches <= length:
+        if not 1 <= self.n_patches <= length // 2:
             raise ValueError(
-                f"n_patches must be between 1 and {length}, the series length "
-                f"after the temporal convolution, got {self.n_patches}."
+                f"n_patches must be positive and allow at least two samples per "
+                f"patch for covariance estimation, got {self.n_patches} patches "
+                f"for {length} samples after temporal convolution."
+            )
+        # SPD Learn uses the rounded-down patch length as both width and stride.
+        patch_length = length // self.n_patches
+        actual_patches = length // patch_length
+        if actual_patches != self.n_patches:
+            raise ValueError(
+                f"With {length} samples after temporal convolution, SPD Learn "
+                f"would produce {actual_patches} patches of length {patch_length} "
+                f"instead of n_patches={self.n_patches}."
             )
 
         network = MAtt(
@@ -183,7 +203,6 @@ class MAttClassifier(SPDLearnClassifier):
             attention_in_features=self.temporal_filters,
             attention_out_features=self.attention_size,
         )
-        n_filters = self.n_spatial_filters or n_channels
         if n_filters != n_channels:
             network.spatial_filter = nn.Conv2d(1, n_filters, (n_channels, 1))
             network.spatial_batch_norm = nn.BatchNorm2d(n_filters)

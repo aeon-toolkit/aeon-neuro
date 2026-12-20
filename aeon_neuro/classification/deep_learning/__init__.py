@@ -10,7 +10,6 @@ __all__ = [
     "LabramClassifier",
     "MAttClassifier",
     "SPDLearnClassifier",
-    "TSMNetClassifier",
 ]
 
 
@@ -25,4 +24,3 @@ from aeon_neuro.classification.deep_learning._eegpt import EEGPTClassifier
 from aeon_neuro.classification.deep_learning._labram import LabramClassifier
 from aeon_neuro.classification.deep_learning._matt import MAttClassifier
 from aeon_neuro.classification.deep_learning._spdlearn import SPDLearnClassifier
-from aeon_neuro.classification.deep_learning._tsmnet import TSMNetClassifier
