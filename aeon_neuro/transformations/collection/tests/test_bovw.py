@@ -1,26 +1,4 @@
-"""Tests for the BoVWTransformer.
-
-Comparison with Wang et al. (2013)
-----------------------------------
-The comparison below was run by Claude (Anthropic) as an AI coding assistant.
-It is not part of the automated test suite, because it downloads data and
-takes about 20 minutes.
-
-Data: Bonn epilepsy EEG dataset (Andrzejak et al., 2001), sets A-E, 5 classes,
-500 single-channel series truncated to 4096 samples.
-
-Setup: BoVWTransformer(n_words=1000, window_size=128, stride=8,
-descriptor="dwt", wavelet="db3"), then 1-NN with Chi-squared distance,
-stratified 10-fold cross-validation.
-
-Fold accuracies: 76.0, 94.0, 94.0, 92.0, 92.0, 94.0, 84.0, 90.0, 88.0, 84.0
-Mean: 88.8% +/- 5.6%. Paper (Table II, 5-class EEG): 93.8%.
-
-The paper reports its best result over a parameter sweep (codebook size up to
-3500), while this run used a single untuned setting with the coarsest step the
-paper mentions (8). The folds also differ, since the paper's partition is not
-published.
-"""
+"""Tests for the BoVWTransformer."""
 
 import sys
 
@@ -47,15 +25,22 @@ def test_bovw_estimator_checks():
     check_estimator(BoVWTransformer, raise_exceptions=True)
 
 
-@pytest.mark.parametrize("n_channels", [1, 3])
-def test_bovw_output_shape(n_channels):
-    """Test output is (n_cases, n_words) for uni- and multivariate input."""
-    X = _data(n_channels=n_channels)
+def test_bovw_output_shape():
+    """Test output is (n_cases, n_words) for univariate input."""
+    X = _data()
     Xt = BoVWTransformer(
         n_words=5, window_size=8, descriptor="raw", random_state=0
     ).fit_transform(X)
 
     assert Xt.shape == (6, 5)
+
+
+def test_bovw_multichannel_raises():
+    """The transformer accepts one channel per case."""
+    with pytest.raises(ValueError, match="multivariate"):
+        BoVWTransformer(n_words=3, window_size=8, descriptor="raw").fit(
+            _data(n_channels=2)
+        )
 
 
 def test_bovw_normalised_histograms_sum_to_one():
@@ -70,19 +55,24 @@ def test_bovw_normalised_histograms_sum_to_one():
 
 
 @pytest.mark.parametrize("stride", [1, 3])
-def test_bovw_counts_sum_to_n_windows(stride):
+@pytest.mark.parametrize("max_windows", [None, 10])
+def test_bovw_counts_sum_to_n_windows(stride, max_windows):
     """Test unnormalised histograms count every window once."""
     X = _data(n_timepoints=40)
-    Xt = BoVWTransformer(
+    bovw = BoVWTransformer(
         n_words=5,
         window_size=8,
         stride=stride,
         descriptor="raw",
         normalise=False,
         random_state=0,
-    ).fit_transform(X)
+        max_windows=max_windows,
+    )
+    Xt = bovw.fit_transform(X)
 
     n_windows = len(range(0, 40 - 8 + 1, stride))
+    expected = len(X) * n_windows if max_windows is None else max_windows
+    assert len(bovw.kmeans_.labels_) == expected
     np.testing.assert_array_equal(Xt.sum(axis=1), n_windows)
 
 
@@ -93,6 +83,19 @@ def test_bovw_invariant_to_offset_and_scale():
     bovw.fit(X)
 
     np.testing.assert_allclose(bovw.transform(X), bovw.transform(2 * X + 9))
+
+
+@pytest.mark.parametrize(
+    "fit_dtype, transform_dtype", [(np.float32, np.float64), (np.float64, np.float32)]
+)
+def test_bovw_mixed_precision(fit_dtype, transform_dtype):
+    """Changing precision between fit and transform preserves codeword counts."""
+    X = _data().astype(np.float32)
+    bovw = BoVWTransformer(n_words=5, window_size=8, descriptor="raw", random_state=0)
+    bovw.fit(X.astype(fit_dtype))
+    np.testing.assert_array_equal(
+        bovw.transform(X.astype(transform_dtype)), bovw.transform(X.astype(fit_dtype))
+    )
 
 
 def test_bovw_flat_series_is_finite():
@@ -107,20 +110,50 @@ def test_bovw_flat_series_is_finite():
 
 
 def test_bovw_random_state_is_reproducible():
-    """Test the same random_state gives the same output."""
+    """The same seed reproduces the sample and the fitted codebook."""
     X = _data()
-    kwargs = dict(n_words=5, window_size=8, descriptor="raw", random_state=1)
+    kwargs = dict(
+        n_words=5, window_size=8, descriptor="raw", random_state=1, max_windows=20
+    )
 
     np.testing.assert_array_equal(
-        BoVWTransformer(**kwargs).fit_transform(X),
-        BoVWTransformer(**kwargs).fit_transform(X),
+        BoVWTransformer(**kwargs).fit(X).kmeans_.cluster_centers_,
+        BoVWTransformer(**kwargs).fit(X).kmeans_.cluster_centers_,
     )
 
 
+def test_bovw_samples_strided_windows_before_extraction(monkeypatch):
+    """Capped fit builds only sampled windows, each aligned to the stride."""
+    X = _data(n_cases=4, n_timepoints=17)
+    bovw = BoVWTransformer(
+        n_words=5,
+        window_size=6,
+        stride=4,
+        descriptor="raw",
+        max_windows=5,
+        random_state=1,
+    )
+
+    def fail_if_all_windows(self, X):
+        pytest.fail("Capped fit should only extract the sampled windows.")
+
+    monkeypatch.setattr(BoVWTransformer, "_windows", fail_if_all_windows)
+    bovw.fit(X)
+    # With one centre per sampled window, every centre must match a distinct
+    # normalised slice from a case at one of the three valid start positions.
+    windows = np.array([case[0, i : i + 6] for case in X for i in (0, 4, 8)])
+    windows = (windows - windows.mean(axis=1, keepdims=True)) / windows.std(
+        axis=1, keepdims=True
+    )
+    matches = np.isclose(bovw.kmeans_.cluster_centers_[:, None], windows).all(axis=2)
+    np.testing.assert_array_equal(matches.sum(axis=1), 1)
+    assert matches.sum(axis=0).max() == 1
+
+
 def test_bovw_dwt_descriptor():
-    """Test the DWT descriptor halves the codebook dimension."""
+    """Test the DWT descriptor retains only the approximation coefficients."""
     pytest.importorskip("pywt")
-    X = _data(n_channels=2, n_timepoints=64)
+    X = _data(n_timepoints=64)
     bovw = BoVWTransformer(
         n_words=4, window_size=16, descriptor="dwt", wavelet="db3", random_state=0
     )
@@ -129,7 +162,7 @@ def test_bovw_dwt_descriptor():
     assert Xt.shape == (6, 4)
     np.testing.assert_allclose(Xt.sum(axis=1), 1.0)
     # db3 single level: (16 + 5) // 2 = 10 coefficients per channel
-    assert bovw.kmeans_.cluster_centers_.shape[1] == 2 * 10
+    assert bovw.kmeans_.cluster_centers_.shape[1] == 10
 
 
 def test_bovw_dwt_without_pywavelets_raises(monkeypatch):
@@ -143,8 +176,14 @@ def test_bovw_dwt_without_pywavelets_raises(monkeypatch):
     "kwargs",
     [
         {"n_words": 0},
+        {"n_words": True},
         {"window_size": -1},
+        {"window_size": True},
         {"stride": 1.5},
+        {"stride": True},
+        {"max_windows": True},
+        {"max_windows": 0},
+        {"max_windows": 1.5},
         {"descriptor": "fft"},
     ],
 )
@@ -161,3 +200,19 @@ def test_bovw_window_longer_than_series_raises():
         BoVWTransformer(n_words=3, window_size=50, descriptor="raw").fit(
             _data(n_timepoints=40)
         )
+
+
+@pytest.mark.parametrize("n_cases, max_windows", [(3, None), (5, 6)])
+def test_bovw_codebook_size_depends_on_training_windows(n_cases, max_windows):
+    """The codebook cannot exceed the available or sampled window count."""
+    X = _data(n_cases=n_cases, n_timepoints=15)
+    params = dict(
+        window_size=8,
+        stride=4,
+        descriptor="raw",
+        random_state=0,
+        max_windows=max_windows,
+    )
+    assert BoVWTransformer(n_words=6, **params).fit_transform(X).shape == (n_cases, 6)
+    with pytest.raises(ValueError, match=r"n_words.*7.*6 training windows"):
+        BoVWTransformer(n_words=7, **params).fit(X)
