@@ -39,8 +39,8 @@ class SPDLearnClassifier(_BaseBraindecodeClassifier):
 
     SPD Learn's models use braindecode's conventions (``n_chans``,
     ``n_outputs``), so the training loop, prediction and pickling are those of
-    the braindecode adaptor. Subclasses such as ``TSMNetClassifier`` override
-    ``_build_network`` to add to a model.
+    the braindecode adaptor. Subclasses can override ``_build_network`` to
+    customise a model.
 
     ``SUPPORTED_SPD_MODELS`` lists the SPD Learn models tested with this adaptor:
 
@@ -48,8 +48,7 @@ class SPDLearnClassifier(_BaseBraindecodeClassifier):
       (Huang and Van Gool, 2017).
     - ``"EEGSPDNet"``: SPDNet for EEG, with learnt temporal filters.
     - ``"TSMNet"``: convolutions, covariance, SPDNet and SPD batch norm (Kobler
-      et al., 2022). This is the single-domain version; ``TSMNetClassifier``
-      adds the domain-specific batch norm and adaptation of the paper.
+      et al., 2022). This is the single-domain version.
     - ``"PhaseSPDNet"``: SPDNet on phase-delayed signals.
     - ``"Green"``: Gabor filters with Riemannian layers (Paillard et al., 2024).
     - ``"MAtt"``: manifold attention network (Pan et al., 2022).

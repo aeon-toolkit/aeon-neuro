@@ -1,5 +1,11 @@
 # Examples
 
+`bids_inspection.ipynb` shows how to inspect local BIDS EEG, save and load a
+selection, and build labelled windows around events. It runs offline on a
+generated dataset. Set `AEON_NEURO_P3_ROOT` to a local ERP CORE v1.1.1 BIDS
+directory with P3 participant 021 to check the published sample convention and
+build raw-trigger P3 cases.
+
 `classification.ipynb` generates BrainVision recordings, converts them to BIDS,
 aligns explicitly mapped channel names/orders and constructs labelled windows.
 An aeon distance baseline and CSP+LDA use the same participant-held-out split.
@@ -11,6 +17,8 @@ From a source checkout, install the notebook and development dependencies:
 
 ```bash
 python -m pip install -e '.[binder,dev]'
+jupyter nbconvert --to notebook --execute examples/bids_inspection.ipynb \
+    --output bids-inspection-executed.ipynb --output-dir /tmp
 jupyter nbconvert --to notebook --execute examples/classification.ipynb \
     --output classification-executed.ipynb --output-dir /tmp
 ```

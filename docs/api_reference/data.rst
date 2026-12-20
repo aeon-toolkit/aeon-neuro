@@ -4,7 +4,7 @@ Data
 ====
 
 OpenNeuro fetching and preparation
----------------------------------
+-----------------------------------
 
 .. autofunction:: aeon_neuro.datasets.fetch_openneuro_dataset
 
@@ -23,6 +23,8 @@ Usage
 
    ../classification-problems
    ../eeg-information
+   ../bids-problem-input
+   ../bids-dataset-info
 
 Classification case construction
 --------------------------------
@@ -49,3 +51,17 @@ Aligned EEG information
 
 .. autoclass:: aeon_neuro.datasets.RecordingInfo
    :members:
+
+BIDS inspection and loading
+---------------------------
+
+.. autofunction:: aeon_neuro.datasets.inspect_bids_eeg
+
+.. autoclass:: aeon_neuro.datasets.BIDSInspectionReport
+   :members:
+
+.. autoclass:: aeon_neuro.datasets.BIDSInspectionIssue
+
+.. autoclass:: aeon_neuro.datasets.BIDSEventTable
+
+.. autofunction:: aeon_neuro.datasets.load_bids_dataset
