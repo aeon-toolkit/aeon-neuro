@@ -13,7 +13,7 @@ from aeon_neuro.transformations.collection import (
 from aeon_neuro.transformations.collection.channel_creation import (
     CommonSpatialPatterns,
 )
-from aeon_neuro.transformations.series import BandPassSeriesTransformer
+from aeon_neuro.transformations.series import BandPassSeriesTransformer, _bandpass
 
 sfreq, n_channels, n_timepoints = 100, 6, 200
 bands = [(4, 8), (8, 12), (20, 30)]
@@ -67,17 +67,43 @@ def test_default_bands():
     assert fbcsp.transform(X).shape == (len(y), 9 * 2)
 
 
-def test_matches_manual_filter_bank():
+def test_one_filter_call_per_band(monkeypatch):
+    """Each band is filtered once for the whole collection in each operation."""
+    X, y = _make_mi_data(n_cases=12)
+    original = _bandpass.filter_data
+    calls = []
+
+    def record_filter(data, **kwargs):
+        calls.append((data.shape, kwargs["l_freq"], kwargs["h_freq"]))
+        return original(data, **kwargs)
+
+    monkeypatch.setattr(_bandpass, "filter_data", record_filter)
+    fbcsp = FBCommonSpatialPatterns(sfreq=sfreq, bands=bands, k=2, random_state=0)
+    expected = [(X.shape, low, high) for low, high in bands]
+    fbcsp.fit(X, y)
+    assert calls == expected
+    calls.clear()
+    features = fbcsp.transform(X)
+    assert calls == expected
+    calls.clear()
+    np.testing.assert_allclose(fbcsp.fit_transform(X, y), features)
+    assert calls == expected
+
+
+@pytest.mark.parametrize("method", ["iir", "fir"])
+def test_matches_manual_filter_bank(method):
     """Features equal band-pass, then per-band CSP, then log-variance."""
     X, y = _make_mi_data()
     X_train, y_train, X_test = X[:40], y[:40], X[40:]
-    fbcsp = FBCommonSpatialPatterns(sfreq=sfreq, bands=bands, n_components=2)
+    fbcsp = FBCommonSpatialPatterns(
+        sfreq=sfreq, bands=bands, n_components=2, method=method
+    )
     fbcsp.fit(X_train, y_train)
 
     expected = []
     for (l_freq, h_freq), fitted_csp in zip(bands, fbcsp.csps_):
         bandpass = BandPassSeriesTransformer(
-            sfreq=sfreq, l_freq=l_freq, h_freq=h_freq, method="iir"
+            sfreq=sfreq, l_freq=l_freq, h_freq=h_freq, method=method
         )
         X_band_train = np.stack([bandpass.fit_transform(x) for x in X_train])
         X_band_test = np.stack([bandpass.fit_transform(x) for x in X_test])
@@ -132,6 +158,12 @@ def test_string_labels():
     expected = FBCommonSpatialPatterns(**params).fit_transform(X, y)
     Xt = FBCommonSpatialPatterns(**params).fit_transform(X, y_str)
     np.testing.assert_allclose(Xt, expected)
+
+
+def test_sfreq_is_required():
+    """The filter bank must use an explicit sampling frequency."""
+    with pytest.raises(TypeError, match="sfreq"):
+        FBCommonSpatialPatterns()
 
 
 def test_requires_y():

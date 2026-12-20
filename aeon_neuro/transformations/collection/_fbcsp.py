@@ -14,7 +14,7 @@ from aeon_neuro.transformations.collection._log_variance import LogVariance
 from aeon_neuro.transformations.collection.channel_creation import (
     CommonSpatialPatterns,
 )
-from aeon_neuro.transformations.series import BandPassSeriesTransformer
+from aeon_neuro.transformations.series._bandpass import _filter_band
 
 
 class FBCommonSpatialPatterns(BaseCollectionTransformer):
@@ -38,7 +38,7 @@ class FBCommonSpatialPatterns(BaseCollectionTransformer):
 
     Parameters
     ----------
-    sfreq : float, default=250.0
+    sfreq : float
         Sampling frequency of X in Hz, used to design the band-pass filters.
         Every band's upper edge must be below ``sfreq / 2``.
     bands : list of tuple of float or None, default=None
@@ -109,7 +109,7 @@ class FBCommonSpatialPatterns(BaseCollectionTransformer):
 
     def __init__(
         self,
-        sfreq: float = 250.0,
+        sfreq: float,
         bands: list[tuple[float, float]] | None = None,
         n_components: int = 4,
         k: int | str = "all",
@@ -129,7 +129,12 @@ class FBCommonSpatialPatterns(BaseCollectionTransformer):
         super().__init__()
 
     def _fit(self, X: np.ndarray, y: np.ndarray):
-        """Fit one CSP per band and the feature selector.
+        """Fit one CSP per band and the feature selector."""
+        self._fit_transform(X, y)
+        return self
+
+    def _fit_transform(self, X: np.ndarray, y: np.ndarray) -> np.ndarray:
+        """Fit and return training features in a single pass over the bands.
 
         Parameters
         ----------
@@ -140,13 +145,12 @@ class FBCommonSpatialPatterns(BaseCollectionTransformer):
 
         Returns
         -------
-        self
-            Fitted transformer.
+        np.ndarray of shape (n_cases, n_features)
+            Selected log-variance features.
         """
         from sklearn.feature_selection import SelectKBest, mutual_info_classif
 
-        # sfreq, method and each band's limits against sfreq / 2 are checked by
-        # BandPassSeriesTransformer in self._filter
+        # _filter_band checks sfreq, method and each band's Nyquist limit.
         bands = _DEFAULT_BANDS if self.bands is None else self.bands
         if not isinstance(bands, (list, tuple)) or len(bands) == 0:
             raise ValueError(
@@ -179,13 +183,11 @@ class FBCommonSpatialPatterns(BaseCollectionTransformer):
             raise ValueError(f"k must be 'all' or a positive int, got {self.k!r}.")
 
         self.csps_ = [
-            CommonSpatialPatterns(n_components=self.n_components, reg=self.reg).fit(
-                self._filter(X, l_freq, h_freq), y
-            )
-            for l_freq, h_freq in self.bands_
+            CommonSpatialPatterns(n_components=self.n_components, reg=self.reg)
+            for _ in self.bands_
         ]
 
-        features = self._band_features(X)  # (n_cases, n_bands * n_components)
+        features = self._band_features(X, y)
 
         if self.k != "all" and self.k > features.shape[1]:
             raise ValueError(
@@ -196,8 +198,8 @@ class FBCommonSpatialPatterns(BaseCollectionTransformer):
         self.selector_ = SelectKBest(
             score_func=partial(mutual_info_classif, random_state=self.random_state),
             k=self.k,
-        ).fit(features, y)
-        return self
+        )
+        return self.selector_.fit_transform(features, y)
 
     def _transform(self, X: np.ndarray, y=None) -> np.ndarray:
         """Return the selected FBCSP features.
@@ -217,8 +219,8 @@ class FBCommonSpatialPatterns(BaseCollectionTransformer):
         """
         return self.selector_.transform(self._band_features(X))
 
-    def _band_features(self, X: np.ndarray) -> np.ndarray:
-        """Return log-variance CSP features of every band, concatenated.
+    def _band_features(self, X: np.ndarray, y=None) -> np.ndarray:
+        """Concatenate log-variance features, fitting each CSP if y is supplied.
 
         Returns
         -------
@@ -226,30 +228,14 @@ class FBCommonSpatialPatterns(BaseCollectionTransformer):
         """
         band_features = []
         for (l_freq, h_freq), csp in zip(self.bands_, self.csps_):
-            X_band = self._filter(X, l_freq, h_freq)
-            components = csp.transform(X_band)  # (n_cases, n_components, n_timepoints)
+            X_band = _filter_band(
+                X, self.sfreq, l_freq, h_freq, self.method, self.n_jobs
+            )
+            if y is not None:
+                csp.fit(X_band, y)
+            components = csp.transform(X_band)
             band_features.append(LogVariance().fit_transform(components))
         return np.hstack(band_features)
-
-    def _filter(self, X: np.ndarray, l_freq: float, h_freq: float) -> np.ndarray:
-        """Band-pass filter every case of X.
-
-        ``BandPassSeriesTransformer`` filters one series of shape
-        (n_channels, n_timepoints), so it is applied to each case in turn. It
-        also validates ``sfreq`` and the band limits.
-
-        Returns
-        -------
-        np.ndarray of shape (n_cases, n_channels, n_timepoints)
-        """
-        bandpass = BandPassSeriesTransformer(
-            sfreq=self.sfreq,
-            l_freq=l_freq,
-            h_freq=h_freq,
-            method=self.method,
-            n_jobs=self.n_jobs,
-        )
-        return np.stack([bandpass.fit_transform(case) for case in X])
 
     @classmethod
     def _get_test_params(cls, parameter_set: str = "default"):
@@ -265,11 +251,6 @@ class FBCommonSpatialPatterns(BaseCollectionTransformer):
         params : dict or list of dict
             Parameters to create testing instances of the class.
         """
-        # TODO: aeon's test data is short and its sfreq is arbitrary, so use few
-        # wide bands and small n_components, e.g.
-        # {"sfreq": 100, "bands": [(8, 20), (20, 40)], "n_components": 2}.
-        # Check the filters work on aeon's series length (IIR is fine on short
-        # data; FIR may warn or fail).
         return [
             {"sfreq": 100, "bands": [(8, 20), (20, 40)], "n_components": 2},
         ]
