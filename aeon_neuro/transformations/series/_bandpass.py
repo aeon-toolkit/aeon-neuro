@@ -80,52 +80,9 @@ class BandPassSeriesTransformer(BaseSeriesTransformer):
         np.ndarray of shape (n_channels, n_timepoints)
             Filtered time series.
         """
-        # checks
-        n_jobs = check_n_jobs(self.n_jobs)
-
-        if (
-            not isinstance(self.sfreq, Real)
-            or isinstance(self.sfreq, bool)
-            or not np.isfinite(self.sfreq)
-            or self.sfreq <= 0
-        ):
-            raise ValueError("sfreq must be a finite positive number.")
-
-        nyquist_freq = self.sfreq / 2
-
-        if self.l_freq is None and self.h_freq is None:
-            raise ValueError("At least one of l_freq or h_freq must be set.")
-
-        if self.l_freq is not None and self.l_freq <= 0:
-            raise ValueError("l_freq must be greater than 0 Hz.")
-
-        if self.l_freq is not None and self.l_freq >= nyquist_freq:
-            raise ValueError(f"l_freq must be less than {nyquist_freq} Hz.")
-
-        if self.h_freq is not None and self.h_freq >= nyquist_freq:
-            raise ValueError(f"h_freq must be less than {nyquist_freq} Hz.")
-
-        if (
-            self.l_freq is not None
-            and self.h_freq is not None
-            and self.l_freq >= self.h_freq
-        ):
-            raise ValueError("l_freq must be less than h_freq.")
-
-        if self.method not in ("fir", "iir"):
-            raise ValueError("method must be 'fir' or 'iir'.")
-
-        filtered_data = filter_data(
-            X.astype(np.float64),
-            sfreq=self.sfreq,
-            l_freq=self.l_freq,
-            h_freq=self.h_freq,
-            method=self.method,
-            n_jobs=n_jobs,
-            verbose="error",
+        return _filter_band(
+            X, self.sfreq, self.l_freq, self.h_freq, self.method, self.n_jobs
         )
-
-        return filtered_data
 
     @classmethod
     def _get_test_params(cls, parameter_set="default"):
@@ -142,3 +99,46 @@ class BandPassSeriesTransformer(BaseSeriesTransformer):
             Parameters to create testing instances of the class.
         """
         return {"sfreq": 100}
+
+
+def _filter_band(X, sfreq, l_freq, h_freq, method, n_jobs):
+    """Validate and filter a series or collection along its last (time) axis."""
+    n_jobs = check_n_jobs(n_jobs)
+
+    if (
+        not isinstance(sfreq, Real)
+        or isinstance(sfreq, bool)
+        or not np.isfinite(sfreq)
+        or sfreq <= 0
+    ):
+        raise ValueError("sfreq must be a finite positive number.")
+
+    nyquist_freq = sfreq / 2
+
+    if l_freq is None and h_freq is None:
+        raise ValueError("At least one of l_freq or h_freq must be set.")
+
+    if l_freq is not None and l_freq <= 0:
+        raise ValueError("l_freq must be greater than 0 Hz.")
+
+    if l_freq is not None and l_freq >= nyquist_freq:
+        raise ValueError(f"l_freq must be less than {nyquist_freq} Hz.")
+
+    if h_freq is not None and h_freq >= nyquist_freq:
+        raise ValueError(f"h_freq must be less than {nyquist_freq} Hz.")
+
+    if l_freq is not None and h_freq is not None and l_freq >= h_freq:
+        raise ValueError("l_freq must be less than h_freq.")
+
+    if method not in ("fir", "iir"):
+        raise ValueError("method must be 'fir' or 'iir'.")
+
+    return filter_data(
+        np.asarray(X, dtype=np.float64),
+        sfreq=sfreq,
+        l_freq=l_freq,
+        h_freq=h_freq,
+        method=method,
+        n_jobs=n_jobs,
+        verbose="error",
+    )
