@@ -34,6 +34,8 @@ Deep learning
     EEGNetClassifier
     EEGPTClassifier
     LabramClassifier
+    MAttClassifier
+    SPDLearnClassifier
 
 
 Feature based
