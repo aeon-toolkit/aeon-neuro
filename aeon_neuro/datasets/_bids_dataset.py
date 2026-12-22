@@ -42,12 +42,15 @@ def load_bids_dataset(
     Returns
     -------
     X : np.ndarray or list of np.ndarray
-        Samples in source order. If shape, channel names and order, and sampling
-        rate match across recordings, the result is an array with shape
+        Samples in source order. MNE decodes EEG channels in volts, even when
+        ``channels.tsv`` lists microvolts. If shape, channel names and order, and
+        sampling rate match across recordings, the result is an array with shape
         (n_recordings, n_channels, n_samples). Otherwise it is a list of arrays
         with shape (n_channels, n_samples) for each recording.
     info : EEGDatasetInfo
         Recording metadata and source events in the same recording order as X.
+        ``info.layouts`` describes the decoded units for each array. The channel
+        rows in ``info.recordings`` retain the original file units.
 
     Raises
     ------

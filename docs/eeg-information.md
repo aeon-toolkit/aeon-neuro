@@ -193,6 +193,7 @@ are stored.
 | `source_ids` | list of str | Original recording identities, exactly aligned with `recordings`. Unlike the public property, this is not derived from current cases. |
 | `recordings` | list of dict | Original recording descriptors, empty for `from_arrays`. |
 | `events` | list of dict | Original event rows referencing retained recording identities, empty when unavailable. |
+| `bids_event_timing` | dict, optional | [Sample convention](bids-problem-input.md#declare-a-published-sample-convention) used to validate the published sample index and onset. |
 | `view` | dict, optional | Version-1 current rows and layouts. Omitted for source-only information, rather than set to `None`. |
 
 The `dataset` dictionary contains:
@@ -247,6 +248,7 @@ are retained without being interpreted as labels.
 | `bids_event_id` | supplied identifier | Unique within its recording; the pair identifies the original event. |
 | `onset` | float or str | Original onset in seconds relative to recording start, or `n/a` when unknown. TSV values retain their original text. |
 | `bids_onset_sample` | int or None | Exact source-grid sample for `onset`, or `None` for an unknown or off-grid onset. Construction checks consistency without rounding. |
+| `bids_event_sample` | int or None, when declared | Zero-based native sample from `sample` and `bids_event_timing`, or `None` if unavailable. Without a declaration, a column with this name is ordinary source data. |
 
 ### Version-1 current view
 

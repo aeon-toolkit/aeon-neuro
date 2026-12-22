@@ -47,11 +47,14 @@ still validate dense channel/sample axes, numeric types and supplied units.
 BrainVision and EEGLAB. A blocked recording can still expose its published
 event labels through the named inspection report. `load_bids_dataset` accepts
 entity filters or a reviewed report and returns full recordings with aligned
-`EEGDatasetInfo`. It checks metadata hashes, signal file sizes and the decoded
-header, so identical copies can have different file timestamps. Supply
+`EEGDatasetInfo`. EEG channels load in volts. The units in `channels.tsv`
+describe the source file. The loader checks metadata hashes, signal file sizes
+and the decoded header, so identical copies can have different timestamps. Supply
 `external_roots` at inspection and loading when source files use shared storage.
 Use `event_timing` during inspection to declare a published sample index base
 and onset tolerance. The reviewed report carries that declaration into replay.
+`info.events_for_cases()` uses the validated sample when available and falls
+back to the published onset otherwise. Original rows remain in `info.events`.
 Existing case helpers retain source provenance in `dataset.info`.
 Explicitly supplied channel rows remain available when an unrelated sidecar path
 is supplied. Only an explicit absent channel sidecar marks those rows

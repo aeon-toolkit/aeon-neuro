@@ -207,9 +207,10 @@ def make_event_cases(X, metadata, events, *, tmin, tmax):
 
     Notes
     -----
-    Onsets and offsets must fall on the recording's sample grid. Dataset-specific
-    event conventions (such as one-based source sample columns) must be resolved
-    by the recipe. No event column is automatically interpreted as a target.
+    Onsets and offsets must fall on the recording's sample grid. For inspected
+    BIDS data, use ``EEGDatasetInfo.events_for_cases`` to apply a declared
+    sample convention before calling this function. When supplying your own
+    event rows, resolve the source timing and target labels explicitly.
     """
     _, info = _recordings(X, metadata)
     return _event_cases(info, events, tmin=tmin, tmax=tmax)

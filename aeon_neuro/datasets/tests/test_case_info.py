@@ -102,3 +102,50 @@ def test_restored_current_recordings_keep_dictionary_descriptor_boundary():
     assert info.metadata[0]["n_samples"] == 16
     assert info.events_for_cases()[0]["label"] == "left"
     assert info.events_for_cases()[0]["group_id"] == 1
+
+
+@pytest.mark.parametrize(
+    "origin, sample, onset, expected",
+    [
+        # Crop two native samples first. (34 - 2) * 49 / 64 is exactly 24.5,
+        # but both the rounded onset and division by a float step give >24.5.
+        (2, 34, "0.5313", 24),
+        # Crop eight samples after resampling. The native origin is fractional.
+        (8 * 64 / 49, 32, "n/a", 16),
+    ],
+)
+def test_declared_sample_projects_once_onto_cropped_resampled_grid(
+    origin, sample, onset, expected
+):
+    """A rounded TSV onset must not move a case to the next sample."""
+    from aeon_neuro.datasets.tests.test_info_records import saved_state
+
+    state = saved_state()
+    state["bids_event_timing"] = {
+        "field": "sample",
+        "index_base": 1,
+        "onset_tolerance": 0.00005,
+    }
+    state["recordings"][0].update(sampling_frequency=64, n_samples=64)
+    state["events"][0].update(
+        trial_type="left",
+        onset=onset,
+        sample=str(sample + 1),
+        bids_onset_sample=None,
+        bids_event_sample=sample,
+    )
+    state["view"]["kind"] = "recordings"
+    state["view"]["rows"][0]["source_support"] = [0, 64]
+    state["view"]["layouts"][0].update(
+        sampling_frequency=49,
+        source_origin_sample=origin,
+        source_sample_step=64 / 49,
+        n_samples=40,
+    )
+    info = EEGDatasetInfo(json.loads(json.dumps(state)))
+    X = np.arange(40).reshape(1, 1, 40)
+    cases = make_event_cases(X, info, info.events_for_cases(), tmin=0, tmax=1 / 49)
+    dataset = build_classification_dataset(X, info, cases)
+    assert cases[0]["start_sample"] == expected
+    assert cases[0]["source_event"]["acquisition_event"] == state["events"][0]
+    assert dataset.X[0, 0, 0] == expected

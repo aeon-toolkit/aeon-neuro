@@ -99,8 +99,8 @@ zero-based `bids_event_row` and an exact integer `bids_onset_sample` where the
 onset lies on the decoded sample grid. These IDs identify rows of the published
 table. Negative onsets remain source context, with a warning when outside the
 recording. Unknown `onset="n/a"` and off-grid onsets have distinct diagnostics
-and retain `bids_onset_sample=None`. `EEGDatasetInfo.events_for_cases()` uses
-published onsets and omits rows with unknown onsets. By default, supplied
+and retain `bids_onset_sample=None`. By default, `EEGDatasetInfo.events_for_cases()`
+uses published onsets and omits rows with unknown onsets. Supplied
 sample columns must be integers, agree with one another, and match onset
 when it has an exact grid coordinate.
 `bids_onset_sample` is computed from onset seconds and the decoded rate, measured
@@ -134,10 +134,18 @@ where both are present. Conflicts still
 block loading. Declaring a convention also reserves `bids_event_sample`.
 The JSON report saves the declaration as `bids_event_timing`.
 
-Case recipes can use the normalized index on the native grid. If processing
-changes the sample grid, map that position through the recorded grid change.
-The notebook demonstrates raw-trigger windows for P3. Display latency and
-other experimental corrections are separate recipe choices.
+After loading, `info.events_for_cases()` uses the validated `bids_event_sample`
+even if `onset` is rounded or `n/a`. For example, a one-based sample of 130
+at 32 Hz gives an onset of `129 / 32 = 4.03125` seconds. The published value
+`"4.0312"` stays in `info.events`. If the sample is missing, the helper uses
+the published onset without rounding. Rows with neither time remain in
+`info.events` and are omitted from case construction.
+
+For a cropped or resampled recording, call `events_for_cases()` on the
+information matching the current array. The helper maps each declared sample
+from the native grid to the nearest current sample, rounding ties to even.
+It leaves window offsets and any experimental corrections to the caller.
+The P3 notebook uses raw triggers and applies no display delay correction.
 
 ## Dataset and additional recording sidecars
 

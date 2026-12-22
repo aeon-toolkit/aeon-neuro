@@ -2,9 +2,12 @@
 
 `load_bids_dataset` loads continuous local EDF, BDF, BrainVision and EEGLAB
 recordings and returns their source metadata through `EEGDatasetInfo`. It uses the
-[source inspector](bids-problem-input.md) and checks inspected files before reading. Loading
-does not infer a target, change channel units/order, apply a montage or preprocess
-signals. The existing `load_bids_data` interface and its format support are unchanged.
+[source inspector](bids-problem-input.md) and checks inspected files before reading.
+The loader preserves channel order and leaves target selection, montage and
+preprocessing to the caller. The existing `load_bids_data` interface is unchanged.
+
+The examples below assume one recording each for participants 01 and 02,
+with a `trial_type` column in each event table.
 
 ```python
 from aeon_neuro.datasets import load_bids_dataset
@@ -21,6 +24,13 @@ in `(recording, channel, sample)` order. Otherwise the result is a list of 2D
 arrays; no padding, reordering or resampling makes them stackable. Every owned
 source handle is closed, including when a later recording fails to load.
 
+**EEG samples in `X` are in volts.** MNE decodes the file's signal units.
+For example, 25 µV in the recording becomes `25e-6` in the array. Applying the
+microvolt-to-volt conversion again would make the signal a million times too
+small. The original `channels.tsv` values remain in `recording.channels`.
+Use `info.layouts[i]["units"]` for the decoded channels of recording `i`,
+or `info.units` when all recordings share the same units.
+
 Inspect metadata before deciding how many recordings to read into memory. To
 load the exact selection already reviewed, supply `report` and omit entity
 filters. `EEGDatasetInfo(report.to_dict())` constructs a metadata-only view
@@ -32,7 +42,8 @@ import json
 
 from aeon_neuro.datasets import BIDSInspectionReport, inspect_bids_eeg, load_bids_dataset
 
-report = inspect_bids_eeg("/data/study", subjects=["01"])
+report = inspect_bids_eeg("/data/study", subjects=["01", "02"])
+assert report.ready, report.issues
 saved = json.dumps(report.to_dict())
 reviewed = BIDSInspectionReport(json.loads(saved))
 X, info = load_bids_dataset("/data/study", report=reviewed)
@@ -64,7 +75,7 @@ Unknown optional facts stay `None`; source rows and `n/a` values retain their me
 | `recording.entities` | Source subject/session/task/acquisition/run values, without prefixes. |
 | `recording.sfreq`, `recording.channel_names` | Decoded rate and ordered source channel names. |
 | `recording.channels`, `recording.eeg_json` | Original channel rows and resolved source EEG JSON. |
-| `recording.events` | Source event rows, including exact `bids_onset_sample` coordinates where available. |
+| `recording.events` | Source rows with `bids_onset_sample` derived from an exact onset and, when declared, `bids_event_sample` derived from the published sample. |
 | `recording.events_json` | Effective source event column definitions such as `value.Levels`. |
 | `recording.electrodes`, `recording.coordsystem`, `recording.scan` | Optional source geometry and matched scans row. |
 
@@ -124,12 +135,16 @@ cases = build_classification_dataset(X_selected, selected_info, candidates)
 print(cases.info.participant_ids, cases.info.channel_names)
 ```
 
-The event convenience preserves literal source labels and explicit recording
-groups. Map labels or edit eligibility in the returned rows when the scientific
-question requires it. Fixed windows and whole recordings use explicit labels and
-groups through their ordinary case helpers. No problem-definition document or
-second event parser is required. Supported processing updates the recording grid
-used by the helpers while preserving published event rows separately.
+`events_for_cases()` applies the [sample convention](bids-problem-input.md#declare-a-published-sample-convention)
+saved during inspection. A validated sample takes precedence over a rounded
+onset. Without a declared sample, the helper uses the onset in seconds and
+skips events with unknown timing. `make_event_cases` still requires onsets
+and window offsets on the current sample grid.
+
+The returned labels and groups can be edited without changing `info.events`.
+For example, map several stimulus codes to one target before building cases.
+For fixed windows or whole recordings, pass labels and groups directly to
+the corresponding case helper.
 
 The result is the existing `ClassificationDataset`. Passing the shared object
 adds one version-1 `metadata["provenance"]` record containing original `source`,
