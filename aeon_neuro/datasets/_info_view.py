@@ -437,11 +437,13 @@ def _event_grids(info):
         native = Fraction(str(rates[row.recording_id]))
         ratio = Fraction(str(layout.sampling_frequency)) / native
         origin = Fraction(str(layout.source_origin_sample))
-        # A crop on the resampled grid can have a fractional native origin.
-        # Recover that grid point only if it reproduces the saved float exactly.
-        first = round(origin * ratio)
-        if float(first / ratio) == layout.source_origin_sample:
-            origin = first / ratio
+        # For integer sample n and rate ratio p/q, (n - origin) * p/q
+        # can land halfway between samples only if 2*p*origin is integral.
+        # Recover that fraction only when it reproduces the stored float.
+        denominator = 2 * ratio.numerator
+        candidate = Fraction(round(origin * denominator), denominator)
+        if float(candidate) == layout.source_origin_sample:
+            origin = candidate
         grids[row.recording_id] = origin, ratio
     return grids
 
