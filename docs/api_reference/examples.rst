@@ -18,3 +18,9 @@ See the `classification notebook
 for the runnable walkthrough. Installation and command-line execution are
 described in `examples/README.md
 <https://github.com/aeon-toolkit/aeon-neuro/blob/main/examples/README.md>`_.
+
+The `task/rest notebook
+<https://github.com/aeon-toolkit/aeon-neuro/blob/main/examples/data_loading.ipynb>`_
+trains on three runs of each condition and tests on the other three.
+It keeps each recording together because neighbouring windows can overlap.
+All recordings come from one participant.

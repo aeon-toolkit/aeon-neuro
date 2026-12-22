@@ -65,3 +65,12 @@ BIDS inspection and loading
 .. autoclass:: aeon_neuro.datasets.BIDSEventTable
 
 .. autofunction:: aeon_neuro.datasets.load_bids_dataset
+
+Task/rest tutorial data
+-----------------------
+
+.. autofunction:: aeon_neuro.datasets.load_kdd_full_example
+
+.. autofunction:: aeon_neuro.datasets.load_bids.load_basic_classification_problem
+
+.. autofunction:: aeon_neuro.datasets.load_kdd_example

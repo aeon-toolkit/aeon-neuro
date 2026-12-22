@@ -1,160 +1,89 @@
 """Utilities for loading datasets."""
 
 __maintainer__ = ["TonyBagnall"]
-__all__ = ["load_kdd_example"]
+__all__ = ["load_kdd_example", "load_kdd_full_example"]
 
-import mne
+from pathlib import Path
+
 import numpy as np
 from aeon.datasets import load_classification
 
+from aeon_neuro.datasets.load_bids import _load_task_rest_split
+
 
 def load_kdd_example(split=None, return_metadata=False):
-    """Load the preprocessed EEG KDD dataset used in the 2024 SIGKDD Tutorial.
+    """Load the preprocessed task/rest data from the 2024 KDD tutorial.
 
-    On time series classification and regression. Slides and code [are available]
-    (https://github.com/aeon-toolkit/aeon-tutorials/tree/main/KDD-2024).
-
-    The full dataset is loadable directly from the BIDS files using
-    ``load_kdd_full``. This data contains four channels and is downsampled to 100
-    time points.
-
+    The archived training cases come from run 01 and the archived test
+    cases from run 03. Both are part of the training set returned by
+    ``load_kdd_full_example``, so keep the two examples separate.
 
     Parameters
     ----------
-    split: None or one of "TRAIN", "TEST", default=None
-        Whether to load the train or test instances of the problem. By default it
-        loads both train and test instances into a single array.
-
-    Raises
-    ------
-    ValueError is raised if the data cannot be stored in the requested return_type.
+    split : {"TRAIN", "TEST"} or None, default=None
+        Load a single split or, by default, both splits.
+    return_metadata : bool, default=False
+        Include the metadata read from the .ts files.
 
     Returns
     -------
-    X: np.ndarray
-        Collection of EEG recordings.
-    y: np.ndarray
-        The class labels for each EEG in X.
-
-    Notes
-    -----
-    Number of time points:  100
-    Number of channels:     4
-    Train cases:            20
-    Test cases:             20
-    Number of classes:      2   ("task", "rest")
-    Details: TBC
+    X : np.ndarray of shape (n_cases, 4, 100)
+        Preprocessed windows, 40 per split and 80 in total.
+    y : np.ndarray of shape (n_cases,)
+        The task or rest label for each window.
+    metadata : dict, optional
+        Dataset metadata when ``return_metadata=True``.
     """
+    root = Path(__file__).resolve().parent / "data/KDD_Example/KDD_Example"
     return load_classification(
-        extract_path="data/KDD_Example/KDD_Example/",
+        extract_path=str(root),
         name="KDD_MTSC",
         split=split,
         return_metadata=return_metadata,
     )
 
 
-def load_kdd_full_example(split=None, verbose=False):
-    """Load data and format to classification problem.
+def load_kdd_full_example(split=None, verbose=False, *, path=None):
+    """Load the raw task/rest example from an aeon-neuro source checkout.
 
-    Toy EEG recorded by Aiden Rushbrooke and stored in BIDS format to use as an example
-    for the aeon_neuro package. Loads the data, pre-processes, segments into instances.
+    Runs 01 to 03 of both conditions are used for training and runs 04 to 06
+    for testing. Earlier versions put windows from each run in both sets.
+    Both sets come from the same participant.
 
     Parameters
     ----------
-    path : str
-        Relative path to the directory "example_raw_eeg".
+    split : {"TRAIN", "TEST"} or None, default=None
+        Load a single split or, by default, training followed by test cases.
+    verbose : bool, default=False
+        Show MNE messages when reading and filtering recordings.
+    path : str or path-like or None, default=None
+        Checkout containing ``example_raw_eeg``. Defaults to the source tree
+        for an editable install. When using a wheel, pass the checkout
+        directory explicitly, for example ``path="../"`` from ``examples/``.
 
     Returns
     -------
-    X_train : np.ndarray
-        First 20 recordings of shape (240,32,1000)
-    time series classification and regression. Slides and code [are available]
-    (https://github.com/aeon-toolkit/aeon-tutorials/tree/main/KDD-2024).
-
-    Parameters
-    ----------
-    split: None or one of "TRAIN", "TEST", default=None
-        Whether to load the train or test instances of the problem. By default it
-        loads both train and test instances into a single array.
+    X : np.ndarray of shape (n_cases, 32, 1000)
+        One-second windows, 240 per split and 480 in total.
+    y : np.ndarray of shape (n_cases,)
+        The task or rest label for each window.
 
     Raises
     ------
-    ValueError is raised if the data cannot be stored in the requested return_type.
-
-    Returns
-    -------
-    X: np.ndarray
-        shape (n_cases, X, X)
-    y: np.ndarray
-        1D array of length XX or 300. The class labels for each time series instance
-        in X.
-
-    Notes
-    -----
-    Number of time points:      150
-    Number of channels:
-    Train cases:        X
-    Test cases:         X
-    Number of classes:  X
-    Details: TBC
+    ValueError
+        If a requested split is neither "TRAIN" nor "TEST".
     """
-    data_path = "../../example_raw_eeg/basic_classification_task"
-    tasks = ["task", "rest"]
-    runs = ["01", "02", "03", "04", "05", "06"]
+    if path is None:
+        path = Path(__file__).resolve().parents[2]
+        if not (path / "example_raw_eeg").is_dir():
+            # Wheels omit the raw data. Preserve the original relative path
+            # for callers running from the checkout's aeon_neuro/datasets.
+            path = "../.."
+    if split is not None:
+        if split not in ("TRAIN", "TEST"):
+            raise ValueError("split must be 'TRAIN', 'TEST' or None.")
+        return _load_task_rest_split(path, split, verbose)
 
-    X = []
-    y = []
-
-    # Load each data file from BIDS format
-    for task in tasks:
-        for run in runs:
-            raw = mne.io.read_raw_brainvision(
-                data_path
-                + "/sub-01/ses-01/eeg/sub-01_ses-01_task-"
-                + task
-                + "_run-"
-                + run
-                + "_eeg.vhdr",
-                verbose=verbose,
-            )
-            raw.load_data(verbose=verbose)
-            raw.drop_channels(["ACC_X", "ACC_Y", "ACC_Z", "DeviceTrigger"])
-            raw = raw.copy().filter(l_freq=0.5, h_freq=100, verbose=verbose)
-            if task == "task":
-                for trial in raw.annotations:
-                    trial_data = raw.copy().crop(
-                        tmin=trial["onset"] - 0.2, tmax=trial["onset"] + 0.800
-                    )
-                    data = trial_data.get_data()
-                    X.append(data[:, :1000])
-                    y.append("task")
-            else:
-                for timepoint in np.arange(30, 90, 1.5):
-                    trial_data = raw.copy().crop(tmin=timepoint, tmax=timepoint + 1)
-                    data = trial_data.get_data()
-                    X.append(data[:, :1000])
-                    y.append("rest")
-
-    X_train, X_test = [], []
-    y_train, y_test = [], []
-    n_instances, _, _ = np.shape(X)
-    subject_instances = int(n_instances / 40)
-
-    # Reformat data into a classification problem
-    for i in range(subject_instances):
-        for j in range(40):
-            loc = i * 40 + j
-            if j < 20:
-                X_train.append(X[loc])
-                y_train.append(y[loc])
-            else:
-                X_test.append(X[loc])
-                y_test.append(y[loc])
-
-    X_train, X_test = np.array(X_train), np.array(X_test)
-    y_train, y_test = np.array(y_train), np.array(y_test)
-    if split == "TRAIN":
-        return X_train, y_train
-    elif split == "TEST":
-        return X_test, y_test
-    return np.concatenate((X_train, X_test), axis=0), np.concatenate((y_train, y_test))
+    X_train, y_train = _load_task_rest_split(path, "TRAIN", verbose)
+    X_test, y_test = _load_task_rest_split(path, "TEST", verbose)
+    return np.concatenate((X_train, X_test)), np.concatenate((y_train, y_test))

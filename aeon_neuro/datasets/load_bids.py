@@ -1,6 +1,7 @@
 """Simple example of loading data from BIDS format."""
 
 import os
+from pathlib import Path
 
 import mne
 import numpy as np
@@ -10,82 +11,63 @@ from aeon_neuro.datasets._bids_selection import _find_bids_paths
 
 
 def load_basic_classification_problem(path="../"):
-    """Load data and format to classification problem.
+    """Load the task/rest tutorial with whole recordings held out.
 
-    Toy EEG recorded by Aiden Rushbrooke and stored in BIDS format to use as an example
-    for the aeon_neuro package. Loads the data, pre-processes, segments into instances.
+    Aiden Rushbrooke recorded six runs per condition for one participant.
+    Each run contributes 40 one-second windows of 32 EEG channels at 1000 Hz.
+    The first three runs of each condition form the training set and the
+    last three form the test set. Earlier versions split each run in half,
+    which allowed overlapping windows to cross the split.
 
     Parameters
     ----------
-    path : str
-        Relative path to the directory "example_raw_eeg".
+    path : str or path-like, default="../"
+        Checkout directory containing ``example_raw_eeg``. The default assumes
+        the notebook runs from the ``examples`` directory.
 
     Returns
     -------
-    X_train : np.ndarray
-        First 20 recordings of shape (240,32,1000)
-    y_train : np.ndarray
-        Train labels
-    X_test : np.ndarray
-        Last 20 recordings of shape (240,32,1000)
-    y_test : np.ndarray
-        Labels for the last 20 recordings
+    X_train : np.ndarray of shape (240, 32, 1000)
+        Task and rest windows from runs 01 to 03.
+    y_train : np.ndarray of shape (240,)
+        Training labels, 120 task followed by 120 rest.
+    X_test : np.ndarray of shape (240, 32, 1000)
+        Task and rest windows from runs 04 to 06.
+    y_test : np.ndarray of shape (240,)
+        Test labels in the same class order.
     """
-    data_path = path + "example_raw_eeg/basic_classification_task"
-    tasks = ["task", "rest"]
-    runs = ["01", "02", "03", "04", "05", "06"]
+    return (
+        *_load_task_rest_split(path, "TRAIN"),
+        *_load_task_rest_split(path, "TEST"),
+    )
 
-    X = []
-    y = []
 
-    # Load each data file from BIDS format
-    for task in tasks:
+def _load_task_rest_split(path, split, verbose=None):
+    # Filter each recording separately. Splitting after filtering a whole run
+    # lets samples across the boundary influence both sets.
+    runs = {"TRAIN": ("01", "02", "03"), "TEST": ("04", "05", "06")}[split]
+    root = Path(path) / "example_raw_eeg/basic_classification_task/sub-01/ses-01/eeg"
+    X, y = [], []
+    for task in ("task", "rest"):
         for run in runs:
-            raw = mne.io.read_raw_brainvision(
-                data_path
-                + "/sub-01/ses-01/eeg/sub-01_ses-01_task-"
-                + task
-                + "_run-"
-                + run
-                + "_eeg.vhdr"
-            )
-            raw.load_data()
-            raw.drop_channels(["ACC_X", "ACC_Y", "ACC_Z", "DeviceTrigger"])
-            raw = raw.copy().filter(l_freq=0.5, h_freq=100)
-            if task == "task":
-                for trial in raw.annotations:
-                    trial_data = raw.copy().crop(
-                        tmin=trial["onset"] - 0.2, tmax=trial["onset"] + 0.800
-                    )
-                    data = trial_data.get_data()
-                    X.append(data[:, :1000])
-                    y.append("task")
-            else:
-                for timepoint in np.arange(30, 90, 1.5):
-                    trial_data = raw.copy().crop(tmin=timepoint, tmax=timepoint + 1)
-                    data = trial_data.get_data()
-                    X.append(data[:, :1000])
-                    y.append("rest")
+            header = root / f"sub-01_ses-01_task-{task}_run-{run}_eeg.vhdr"
+            with mne.io.read_raw_brainvision(
+                header, preload=True, verbose=verbose
+            ) as raw:
+                raw.drop_channels(["ACC_X", "ACC_Y", "ACC_Z", "DeviceTrigger"])
+                raw.filter(l_freq=0.5, h_freq=100, verbose=verbose)
+                if task == "task":
+                    starts = raw.annotations.onset - 0.2
+                else:
+                    starts = np.arange(30, 90, 1.5)
 
-    X_train, X_test = [], []
-    y_train, y_test = [], []
-    n_instances, _, _ = np.shape(X)
-    subject_instances = int(n_instances / 40)
+                # get_data excludes the stop sample. The original inclusive
+                # one-second crops discarded their final sample.
+                for start in raw.time_as_index(starts, use_rounding=True):
+                    X.append(raw.get_data(start=start, stop=start + 1000))
+                    y.append(task)
 
-    # Reformat data into a classification problem
-    for i in range(subject_instances):
-        for j in range(40):
-            loc = i * 40 + j
-            if j < 20:
-                X_train.append(X[loc])
-                y_train.append(y[loc])
-            else:
-                X_test.append(X[loc])
-                y_test.append(y[loc])
-
-    X_train, X_test = np.array(X_train), np.array(X_test)
-    y_train, y_test = np.array(y_train), np.array(y_test)
-    return X_train, y_train, X_test, y_test
+    return np.asarray(X), np.asarray(y)
 
 
 def load_bids_data(

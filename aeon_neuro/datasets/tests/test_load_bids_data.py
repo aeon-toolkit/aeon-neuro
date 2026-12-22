@@ -1,12 +1,90 @@
 """Tests for loading EEG recordings from BIDS datasets."""
 
 import os
+from pathlib import Path
 
 import mne
 import numpy as np
 import pytest
 
-from aeon_neuro.datasets.load_bids import load_bids_data
+from aeon_neuro.datasets import load_kdd_example, load_kdd_full_example
+from aeon_neuro.datasets.load_bids import (
+    load_basic_classification_problem,
+    load_bids_data,
+)
+
+
+@pytest.fixture
+def task_rest_recordings(monkeypatch):
+    """Encode the run and sample number so every window can be traced."""
+    opened = []
+
+    def read_recording(filename, **kwargs):
+        header = Path(filename)
+        run = int(header.name.split("_run-")[1][:2])
+        opened.append(header)
+        info = mne.create_info(
+            ["Cz", "ACC_X", "ACC_Y", "ACC_Z", "DeviceTrigger"], 1000, "eeg"
+        )
+        data = np.zeros((5, 90_000))
+        data[0] = run * 100_000 + np.arange(data.shape[1])
+        raw = mne.io.RawArray(data, info, verbose=False)
+        if "task-task" in header.name:
+            onsets = np.arange(40, dtype=float) + 30
+            if run == 5:
+                onsets[20] -= 0.028  # Match the overlap in the bundled recording.
+            raw.set_annotations(mne.Annotations(onsets, 0, "task"))
+        return raw
+
+    monkeypatch.setattr(mne.io, "read_raw_brainvision", read_recording)
+    # A high-pass filter would remove the run ID from this synthetic signal.
+    monkeypatch.setattr(mne.io.BaseRaw, "filter", lambda self, **kwargs: self)
+    return opened
+
+
+def test_task_rest_holds_out_complete_runs(task_rest_recordings):
+    """Keep both classes of each run, including overlapping windows, together."""
+    train, y_train, test, y_test = load_basic_classification_problem()
+    for X, y, runs in [(train, y_train, [1, 2, 3]), (test, y_test, [4, 5, 6])]:
+        assert X.shape == (240, 1, 1000)
+        np.testing.assert_array_equal(y, ["task"] * 120 + ["rest"] * 120)
+        np.testing.assert_array_equal(X[:, 0, 0] // 100_000, np.repeat(runs * 2, 40))
+        np.testing.assert_array_equal(X[[0, 120], 0, 0] % 100_000, [29_800, 30_000])
+    np.testing.assert_array_equal(test[59, :, -28:], test[60, :, :28])
+
+
+@pytest.mark.parametrize("split,runs", [("TRAIN", [1, 2, 3]), ("TEST", [4, 5, 6])])
+def test_kdd_full_reads_only_requested_runs(
+    task_rest_recordings, tmp_path, split, runs
+):
+    """The public loader must use the same split without reading the other runs."""
+    X, y = load_kdd_full_example(split=split, path=tmp_path)
+    assert all(header.is_relative_to(tmp_path) for header in task_rest_recordings)
+    assert [int(h.name.split("_run-")[1][:2]) for h in task_rest_recordings] == runs * 2
+    np.testing.assert_array_equal(y, ["task"] * 120 + ["rest"] * 120)
+    np.testing.assert_array_equal(X[:, 0, 0] // 100_000, np.repeat(runs * 2, 40))
+
+
+def test_kdd_archived_example(tmp_path, monkeypatch):
+    """The packaged tutorial files are available outside the datasets directory."""
+    monkeypatch.chdir(tmp_path)
+    X, y, info = load_kdd_example(split="TRAIN", return_metadata=True)
+    assert X.shape == (40, 4, 100)
+    np.testing.assert_array_equal(y, ["task"] * 20 + ["rest"] * 20)
+    assert info["classlabel"] is True
+
+
+def test_kdd_full_combines_splits_only_when_requested(task_rest_recordings):
+    """A mistyped split must never silently include held-out recordings."""
+    with pytest.raises(ValueError, match="split"):
+        load_kdd_full_example(split="TRIAN")
+    assert not task_rest_recordings
+    X, y = load_kdd_full_example()
+    assert X.shape == (480, 1, 1000)
+    np.testing.assert_array_equal(y, (["task"] * 120 + ["rest"] * 120) * 2)
+    np.testing.assert_array_equal(
+        X[:, 0, 0] // 100_000, np.repeat([1, 2, 3] * 2 + [4, 5, 6] * 2, 40)
+    )
 
 
 def create_recording(
