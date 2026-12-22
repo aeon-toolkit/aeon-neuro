@@ -412,6 +412,9 @@ def test_eeglab_loads_with_bdf_and_preserves_label_sources(bids, layout):
     """Inspect and load both continuous SET layouts in the same catalogue as BDF."""
     root, _ = bids
     entry, values = _add_eeglab(root, layout=layout)
+    entry.with_name("sub-03_task-imagery_channels.tsv").write_text(
+        "name\ttype\tunits\nC3\tEEG\tuV\nC4\tEEG\tuV\n"
+    )
     recording_id = entry.relative_to(root).as_posix()
     report = inspect_bids_eeg(root).to_dict()
     assert report["ready"], report["issues"]
@@ -426,6 +429,9 @@ def test_eeglab_loads_with_bdf_and_preserves_label_sources(bids, layout):
     assert ("sha256" in snapshots[recording_id]) == (layout != "embedded")
     signals, info = load_bids_dataset(root)
     assert signals.shape == (3, 2, 256) and info.source_ids[-1] == recording_id
+    # The source table describes the microvolt ramp stored in the SET file.
+    assert info.recordings[-1].channels[0]["units"] == "uV"
+    assert info.units == ("V", "V")
     np.testing.assert_allclose(signals[-1], values.astype(float) * 1e-6)
 
     if layout != "embedded":
@@ -582,6 +588,10 @@ def test_declared_sample_index_base_replays_bids_events(bids):
     assert [row["bids_event_sample"] for row in info.events] == [32, 129, 64, None]
     assert [row["bids_onset_sample"] for row in info.events] == [32, None, None, 160]
     assert (info.events[1]["sample"], info.events[1]["onset"]) == ("130", "4.0312")
+    targets = info.events_for_cases()
+    assert [row["source_event"] for row in targets] == info.events
+    cases = make_event_cases(X, info, targets, tmin=0, tmax=1)
+    assert [row["start_sample"] for row in cases] == [32, 129, 64, 160]
     assert event_path.read_bytes() == original
     fresh, fresh_info = load_bids_dataset(root, **selection, event_timing=timing)
     np.testing.assert_array_equal(fresh, X)
@@ -645,6 +655,8 @@ def test_declared_sample_index_base_preserves_reserved_source_columns(bids):
     report = inspect_bids_eeg(root, subjects="01")
     assert report.ready
     assert report.recordings[0].events[0]["bids_event_sample"] == "published"
+    info = EEGDatasetInfo(report.to_dict())
+    assert info.events_for_cases(label_column="sample")[0]["onset"] == 1
     timing = {"field": "sample", "index_base": 0, "onset_tolerance": 0}
     report = inspect_bids_eeg(root, subjects="01", event_timing=timing)
     assert not report.ready

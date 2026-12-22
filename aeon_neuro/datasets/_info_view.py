@@ -1,6 +1,7 @@
 """Validate current case layouts independently of original acquisition facts."""
 
 from copy import deepcopy
+from fractions import Fraction
 from math import ceil, floor
 from numbers import Real
 
@@ -424,17 +425,48 @@ def _uniform(layouts, key):
     return tuple(value) if isinstance(value, list) else value
 
 
-def _events_for_cases(events, metadata, label_column, group_column):
+def _event_grids(info):
+    """Map native samples to each recording's current grid."""
+    rates = {source.recording_id: source.sfreq for source in info.recordings}
+    if info._view is None:
+        return {key: (0, 1) for key in rates}
+    grids = {}
+    for row, layout in zip(info._view.rows, info._view.layouts, strict=True):
+        # Use the rate ratio directly. Dividing by a rounded sample step can
+        # move an exact half-sample tie, even with a precise native index.
+        native = Fraction(str(rates[row.recording_id]))
+        ratio = Fraction(str(layout.sampling_frequency)) / native
+        origin = Fraction(str(layout.source_origin_sample))
+        # For integer sample n and rate ratio p/q, (n - origin) * p/q
+        # can land halfway between samples only if 2*p*origin is integral.
+        # Recover that fraction only when it reproduces the stored float.
+        denominator = 2 * ratio.numerator
+        candidate = Fraction(round(origin * denominator), denominator)
+        if float(candidate) == layout.source_origin_sample:
+            origin = candidate
+        grids[row.recording_id] = origin, ratio
+    return grids
+
+
+def _events_for_cases(info, label_column, group_column):
     import json
 
+    metadata, events = _recording_inputs(info)
     lookup = {row["recording_id"]: row for row in metadata}
+    # Without a declaration, a column named bids_event_sample is ordinary
+    # source text. Only inspection with a convention validates its coordinates.
+    grids = _event_grids(info) if info._extra.get("bids_event_timing") else {}
     rows = []
     for event in events:
-        onset = _event_onset(event["onset"])
-        if onset is None:
-            # Untimed BIDS rows remain in source metadata, but cannot locate an epoch.
-            continue
         source = lookup[event["recording_id"]]
+        if grids and event["bids_event_sample"] is not None:
+            origin, ratio = grids[event["recording_id"]]
+            sample = round((event["bids_event_sample"] - origin) * ratio)
+            onset = sample / source["sampling_frequency"]
+        else:
+            onset = _event_onset(event["onset"])
+            if onset is None:
+                continue
         if label_column not in event:
             raise ValueError(f"Missing event label column: {label_column}")
         label = _identifier(event[label_column], "event label")

@@ -873,15 +873,16 @@ class EEGDatasetInfo:
 
         Notes
         -----
-        Callers can edit returned rows for explicit class mappings or grouping
-        by event fields. Source rows with unknown onsets remain in ``events``
-        and are omitted here, since they cannot locate an epoch. No files are
-        opened by this convenience.
+        With a declared BIDS sample convention, a validated ``bids_event_sample``
+        takes precedence over the published onset. On a changed recording grid,
+        the nearest current sample is used, with ties rounded to even. Otherwise
+        a known onset is required and is used without rounding. The original
+        rows remain in ``events``. Callers can edit the returned labels and
+        groups without changing the source metadata.
         """
-        from aeon_neuro.datasets._info_view import _events_for_cases, _recording_inputs
+        from aeon_neuro.datasets._info_view import _events_for_cases
 
-        metadata, events = _recording_inputs(self)
-        return _events_for_cases(events, metadata, label_column, group_column)
+        return _events_for_cases(self, label_column, group_column)
 
     @property
     def case_table(self):
