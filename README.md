@@ -112,23 +112,23 @@ prediction information, even when the training sampling rate was unknown.
 
 ## Installation
 
-`aeon-neuro` requires Python 3.9 or later. Full installation instructions are available in the
-documentation.
-
-Install the core package with pip:
+`aeon-neuro` supports Python 3.11, 3.12 and 3.13. In a fresh virtual
+environment, install the package and check the version with
 
 ```bash
-pip install aeon-neuro
+python -m pip install aeon-neuro
+python -c "import aeon_neuro; print(aeon_neuro.__version__)"
 ```
 
-To install with all optional dependencies:
+For additional EEG file formats, install the `eeg_io` extra.
 
 ```bash
-pip install aeon-neuro[all_extras]
+python -m pip install "aeon-neuro[eeg_io]"
 ```
 
-To install the latest development version from GitHub, see the
-installation guide.
+See the [installation guide](docs/installation.md) for other extras and
+development installs. To run the [example notebooks](examples/README.md),
+start from a source checkout.
 
 For exact, versioned NEMAR EEG acquisition, install `aeon-neuro[nemar]` and use
 `fetch_nemar_dataset` with explicit subjects or recording paths. The
