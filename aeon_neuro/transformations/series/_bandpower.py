@@ -47,6 +47,22 @@ class BandPowerSeriesTransformer(BaseSeriesTransformer):
         If `window_size` is too small to capture the lowest frequency band.
         If `stride` is not between 1 and `window_size`.
 
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from aeon_neuro.transformations.series import BandPowerSeriesTransformer
+    >>> rng = np.random.default_rng(0)
+    >>> t = np.arange(1024) / 128
+    >>> X = np.sin(2 * np.pi * 10 * t) + 0.1 * rng.standard_normal((2, 1024))
+    >>> transformer = BandPowerSeriesTransformer(sfreq=128, window_size=256)
+    >>> Xt = transformer.fit_transform(X)
+    >>> Xt.shape
+    (5, 4)
+
+    The 10 Hz sine wave falls in the alpha band, which is the third row:
+
+    >>> Xt.argmax(axis=0)
+    array([2, 2, 2, 2])
     """
 
     _tags = {
